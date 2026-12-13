@@ -30,6 +30,38 @@ function writeCollection(localStorage, key, value) {
   localStorage.setItem(`cv8_${key}`, JSON.stringify({ v: 1, data: value }));
 }
 
+test("startup retries failed reads and only writes a complete server snapshot", async () => {
+  globalThis.localStorage = createLocalStorageMock();
+  const localCards = [{ id: "offline-card" }];
+  writeCollection(globalThis.localStorage, "catalog", localCards);
+  let attempts = 0;
+  const ids = ["items", "orders", "trades", "watchlist", "gradings", "listings", "purchases"];
+  const apis = Object.fromEntries(ids.map(id => [id, { list: async () => [] }]));
+  apis.sales = { list: async () => [{ id: "server-sale" }] };
+  apis.settings = { get: async () => ({}) };
+  apis.items.list = async () => { attempts++; throw new Error("unavailable"); };
+  const args = {
+    apis,
+    checkBackend: async () => true,
+    setState: new Proxy({}, { get: () => () => {} }),
+    migrate: () => assert.fail("An incomplete or populated server must not migrate"),
+  };
+  await assert.rejects(loadInitialData(args), /unavailable/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem("cv8_catalog")).data, localCards);
+  assert.equal(globalThis.localStorage.getItem("cv8_sales"), null);
+
+  attempts = 0;
+  apis.items.list = async () => {
+    if (++attempts === 1) throw new Error("unavailable");
+    return [];
+  };
+  const { snapshot } = await loadInitialData(args);
+  assert.equal(attempts, 2);
+  assert.deepEqual(snapshot.catalog, []);
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem("cv8_catalog")).data, []);
+});
+
 test("loadInitialData persists server settings even when collections are empty", async () => {
   globalThis.localStorage = createLocalStorageMock();
   const state = {
