@@ -32,6 +32,15 @@ function toArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
+async function readWithRetry(read) {
+  try {
+    return await read();
+  } catch {
+    // Retry just the failed read. A second failure takes the app into local mode.
+    return read();
+  }
+}
+
 function isServerEmpty(server) {
   return (
     toArray(server.catalog).length === 0 &&
@@ -107,15 +116,15 @@ export async function loadInitialData({
     purchases,
     settings,
   ] = await Promise.all([
-    apis.items.list().catch(() => null),
-    apis.sales.list().catch(() => null),
-    apis.orders.list().catch(() => null),
-    apis.trades.list().catch(() => null),
-    apis.watchlist.list().catch(() => null),
-    apis.gradings.list().catch(() => null),
-    apis.listings.list().catch(() => null),
-    apis.purchases.list().catch(() => null),
-    apis.settings.get().catch(() => null),
+    readWithRetry(() => apis.items.list()),
+    readWithRetry(() => apis.sales.list()),
+    readWithRetry(() => apis.orders.list()),
+    readWithRetry(() => apis.trades.list()),
+    readWithRetry(() => apis.watchlist.list()),
+    readWithRetry(() => apis.gradings.list()),
+    readWithRetry(() => apis.listings.list()),
+    readWithRetry(() => apis.purchases.list()),
+    readWithRetry(() => apis.settings.get()),
   ]);
 
   const server = {

@@ -3,6 +3,7 @@ import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
 import { itemsAPI } from "../lib/api";
 import { uid } from "../lib/utils";
+import { parseCardCsv } from "../lib/delimited";
 import { IconUpload, Spinner } from "./Icons";
 
 const CV_FIELDS = [
@@ -38,34 +39,6 @@ const AUTO_DETECT = {
   sport: /^sport$/i,
   manufacturer: /^(manufacturer|brand|mfg)$/i,
 };
-
-function parseCsvLine(line) {
-  const result = [];
-  let cur = "";
-  let inQ = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (c === '"') {
-      if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
-      else inQ = !inQ;
-    } else if (c === "," && !inQ) {
-      result.push(cur.trim());
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-}
-
-function parseCSV(text) {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return { headers: [], rows: [] };
-  const headers = parseCsvLine(lines[0]);
-  const rows = lines.slice(1).map(parseCsvLine);
-  return { headers, rows };
-}
 
 function autoDetect(header) {
   const h = header.trim();
@@ -103,7 +76,7 @@ export default function CsvImport({ onImported }) {
     const file = e.target.files?.[0];
     if (!file) return;
     file.text().then((text) => {
-      const { headers, rows } = parseCSV(text);
+      const { headers, rows } = parseCardCsv(text, /\.tsv$/i.test(file.name) ? "\t" : ",");
       if (!headers.length) { toast.error("Could not parse CSV — check file format"); return; }
       const detectedMapping = {};
       for (const h of headers) detectedMapping[h] = autoDetect(h);
