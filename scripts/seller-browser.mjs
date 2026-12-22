@@ -267,8 +267,27 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
       return [img.naturalWidth, img.naturalHeight];
     }), [545, 727]);
     await button(/Capture back/).waitFor();
+    // Hold the first save acknowledgement, just as a busy device can. An
+    // optimistic batch count must not signal readiness for the next shot.
+    await page.evaluate(() => {
+      const proto = IDBTransaction.prototype;
+      const original = Object.getOwnPropertyDescriptor(proto, "oncomplete");
+      Object.defineProperty(proto, "oncomplete", {
+        ...original, set(handler) {
+          if (this.mode !== "readwrite" || !this.objectStoreNames.contains("batch_sessions")) {
+            return original.set.call(this, handler);
+          }
+          Object.defineProperty(proto, "oncomplete", original);
+          original.set.call(this, (event) => { window.phoneTest.finishSave = () => handler.call(this, event); });
+        },
+      });
+    });
     await page.keyboard.press("Space");
     const progress = page.locator(".capture-progress");
+    await page.waitForFunction(() => !!window.phoneTest.finishSave);
+    await progress.getByText(/Saving pair/).waitFor();
+    assert.equal(await progress.locator("strong").innerText(), "0 in batch");
+    await page.evaluate(() => window.phoneTest.finishSave());
     await progress.getByText("1 in batch").waitFor();
     await page.keyboard.press("Space");
     await progress.getByText(/Flip for the back/).waitFor();
