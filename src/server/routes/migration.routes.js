@@ -1,4 +1,4 @@
-import { run, runInImmediateTransaction } from "../database.js";
+import { get, run, runInImmediateTransaction } from "../database.js";
 import { json } from "../mappers/recordMappers.js";
 import { validateMigrationPayload } from "../validation/writeValidators.js";
 import { requireProtectedConfigWrite } from "../auth.js";
@@ -16,6 +16,14 @@ export function registerMigrationRoutes(app) {
       // row past validation, a settings write error) must not leave some
       // collections imported and others not.
       const { imported, errors } = runInImmediateTransaction(() => {
+        const tables = { items: "user_items", sales: "sales", orders: "orders", listings: "listings",
+          trades: "trades", watchlist: "watchlist", gradings: "gradings", purchases: "purchases" };
+        const count = (table) => get(`SELECT COUNT(*) AS n FROM ${table}`).n;
+        const strict = data.restoreEmpty === true || data.restoreMissing === true;
+        const before = strict ? Object.fromEntries(Object.values(tables).map((table) => [table, count(table)])) : {};
+        if (data.restoreEmpty === true && Object.values(before).some(Boolean)) {
+          throw new Error("Server collections changed. Reload before restoring.");
+        }
         const imported = {
           items: 0,
           sales: 0,
@@ -205,7 +213,7 @@ export function registerMigrationRoutes(app) {
             key: "purchases",
             table: "purchases",
             columns:
-              "id,name,card_set,platform,seller,price,shipping,total_cost,date,notes",
+              "id,name,card_set,platform,seller,price,shipping,total_cost,date,notes,external_order_id",
             values: (purchase) => [
               purchase.id,
               purchase.name,
@@ -217,6 +225,7 @@ export function registerMigrationRoutes(app) {
               firstDefined(purchase.totalCost, purchase.total_cost, 0),
               purchase.date,
               purchase.notes,
+              firstDefined(purchase.externalOrderId, purchase.external_order_id),
             ],
           },
         ];
@@ -349,6 +358,14 @@ export function registerMigrationRoutes(app) {
           }
         }
 
+        if (strict) {
+          for (const [key, table] of Object.entries(tables)) {
+            const rows = key === "items" ? items : data[key];
+            if (!Array.isArray(rows) || imported[key] !== rows.length || count(table) - before[table] !== rows.length) {
+              throw new Error(`Restore could not save every row in ${key}. No collection changes were committed.`);
+            }
+          }
+        }
         return { imported, errors };
       });
       res.json({ success: true, imported, errors });

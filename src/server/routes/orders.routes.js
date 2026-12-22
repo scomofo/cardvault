@@ -1,6 +1,7 @@
-import { all, get, run, runInImmediateTransaction } from "../database.js";
+import { get, run, runInImmediateTransaction } from "../database.js";
+import { readOrders } from "../services/orderRead.js";
 import { ORDER_FIELD_MAP } from "../mappers/fieldMaps.js";
-import { toCamel, toCamelArray, toSnake } from "../mappers/recordMappers.js";
+import { toCamel, toSnake } from "../mappers/recordMappers.js";
 import { markListingSold, restoreListingAfterOperationalDelete, syncItemState } from "../services/listingStateSync.js";
 import { requireJsonBody, validateNumberLike, sendValidationError } from "../validation/common.js";
 import { uid } from "./shared.js";
@@ -16,6 +17,11 @@ const PROTECTED_FULFILLMENT_STATES = new Set(["shipped", "delivered", "shipping_
 // sale-link transitions. Returns { status, error } on failure, null on
 // success.
 function applyOrderUpdate(orderId, existing, updates) {
+  // Only a marketplace refresh can update payment and grouped sale links.
+  // Old browser snapshots are not evidence that payment cleared.
+  if (existing.external_order_id || ["needs_review", "refunded", "cancelled"].includes(existing.payment_status)
+    || get("SELECT 1 FROM ebay_order_lines WHERE order_id = ?", [orderId])) return null;
+  if (PROTECTED_FULFILLMENT_STATES.has(existing.fulfillment_status)) delete updates.fulfillment_status;
   const body = { ...existing, ...updates };
   const nextSaleId = body.sale_id || null;
   if (nextSaleId) {
@@ -80,31 +86,7 @@ export function registerOrderRoutes(app) {
   });
   app.get("/api/orders", (_req, res) => {
     try {
-      res.json(toCamelArray(all(`
-        SELECT
-          orders.*,
-          shipments.id AS shipment_id,
-          shipments.tracking_number,
-          shipments.label_url,
-          shipments.status AS shipment_status,
-          shipments.label_status,
-          user_items.name AS card_name,
-          user_items.storage_location,
-          shipments.carrier,
-          shipments.service_level,
-          shipments.shipped_at
-        FROM orders
-        LEFT JOIN user_items ON user_items.id = orders.item_id
-        LEFT JOIN shipments
-          ON shipments.id = (
-            SELECT id
-            FROM shipments
-            WHERE order_id = orders.id
-            ORDER BY created_at DESC, rowid DESC
-            LIMIT 1
-          )
-        ORDER BY orders.sold_at DESC, orders.created_at DESC
-      `), ORDER_FIELD_MAP));
+      res.json(readOrders());
     } catch (error) {
       res.status(500).json({ error: error.message });
     }
@@ -119,9 +101,6 @@ export function registerOrderRoutes(app) {
       const existingOrder = bodyId ? get("SELECT * FROM orders WHERE id = ?", [bodyId]) : null;
       if (existingOrder) {
         const updates = toSnake(body);
-        if (PROTECTED_FULFILLMENT_STATES.has(existingOrder.fulfillment_status)) {
-          delete updates.fulfillment_status;
-        }
         const failure = runInImmediateTransaction(() => applyOrderUpdate(existingOrder.id, existingOrder, updates));
         if (failure) return res.status(failure.status).json({ error: failure.error });
         return res.json(toCamel(get("SELECT * FROM orders WHERE id = ?", [existingOrder.id]), ORDER_FIELD_MAP));
@@ -237,7 +216,7 @@ export function registerOrderRoutes(app) {
             body.taxCollected || body.tax_collected || 0,
             body.destinationCountry || body.destination_country || "CA",
             body.destinationPostalCode || body.destination_postal_code || null,
-            body.paymentStatus || body.payment_status || "paid",
+            body.paymentStatus || body.payment_status || (body.externalOrderId || body.external_order_id ? "awaiting_payment" : "paid"),
             body.fulfillmentStatus || body.fulfillment_status || "pending",
             soldAt,
           ],

@@ -1,5 +1,6 @@
 import { get, run, runInImmediateTransaction } from "../../database.js";
 import { uid } from "../../routes/shared.js";
+import { applyShippingCosts } from "./shippingLedger.js";
 
 /** Explicit physical dispatch confirmation. Never invoked by label purchase. */
 export function confirmShipmentDispatch(orderId, options = {}) {
@@ -21,16 +22,17 @@ export function confirmShipmentDispatch(orderId, options = {}) {
       run(`INSERT INTO shipments (id, order_id, item_id, label_status, status) VALUES (?,?,?,'manual','pending')`, [id, orderId, order.item_id]);
     }
     run(`UPDATE shipments SET status = 'shipped', shipped_at = COALESCE(shipped_at, datetime('now')),
-      carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number),
+      carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number,
+        (SELECT tracking_number FROM sales WHERE id = ?)),
       shipping_cost = COALESCE(?, shipping_cost), packaging_cost = COALESCE(?, packaging_cost)
-      WHERE id = ?`, [options.carrier || null, trackingNumber || null, options.shippingCost ?? null, options.packagingCost ?? null, id]);
+      WHERE id = ?`, [options.carrier || null, trackingNumber || null, order.sale_id, options.shippingCost ?? null, options.packagingCost ?? null, id]);
     run(`UPDATE orders SET fulfillment_status = 'shipped' WHERE id = ?`, [orderId]);
     shipment = get(`SELECT * FROM shipments WHERE id = ?`, [id]);
-    run(`UPDATE sales SET tracking_number = COALESCE(?, tracking_number),
-      shipping_cost = CASE WHEN ? IS NOT NULL THEN ? ELSE shipping_cost END,
-      packaging_cost = CASE WHEN ? IS NOT NULL THEN ? ELSE packaging_cost END
-      WHERE order_id = ? OR id = ?`, [shipment.tracking_number, options.shippingCost ?? null, options.shippingCost ?? null,
-      options.packagingCost ?? null, options.packagingCost ?? null, orderId, order.sale_id || ""]);
+    applyShippingCosts(order, {
+      trackingNumber: shipment.tracking_number,
+      shippingCost: options.shippingCost,
+      packagingCost: options.packagingCost,
+    });
     return shipment;
   });
 }

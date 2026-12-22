@@ -6,6 +6,8 @@ import {
   toSnake,
 } from "../mappers/recordMappers.js";
 import { markListingSold, restoreListingAfterOperationalDelete, syncItemState } from "../services/listingStateSync.js";
+import { recordManualSale } from "../services/manualSale.js";
+import { requireProtectedConfigWrite } from "../auth.js";
 import { requireJsonBody } from "../validation/common.js";
 import { validateSalePayload } from "../validation/writeValidators.js";
 import { uid } from "./shared.js";
@@ -15,13 +17,21 @@ import { uid } from "./shared.js";
 // order-link transitions. Returns { status, error } on failure, null on
 // success.
 function applySaleUpdate(saleId, existing, updates) {
+  // A marketplace order can have several sale rows. A stale sync retry must
+  // neither break the grouping nor revert provider totals or actual postage.
+  if (existing.order_id && get(`SELECT 1 FROM orders o WHERE o.id = ? AND (
+      NULLIF(o.external_order_id, '') IS NOT NULL OR EXISTS (
+        SELECT 1 FROM shipments s WHERE s.order_id = o.id
+        AND (s.label_status = 'purchased' OR s.status IN ('shipped','delivered'))
+      ))`, [existing.order_id])) return null;
   const body = { ...existing, ...updates };
   const nextOrderId = body.order_id || null;
   if (nextOrderId) {
-    const linkedOrder = get("SELECT id, sale_id FROM orders WHERE id = ?", [nextOrderId]);
+    const linkedOrder = get("SELECT id, sale_id, external_order_id FROM orders WHERE id = ?", [nextOrderId]);
     if (!linkedOrder) {
       return { status: 404, error: "linked order not found" };
     }
+    if (linkedOrder.external_order_id) return { status: 409, error: "Marketplace manages the order's sale links" };
     if (linkedOrder.sale_id && linkedOrder.sale_id !== saleId) {
       return { status: 409, error: "order already linked to a different sale" };
     }
@@ -76,6 +86,15 @@ function applySaleUpdate(saleId, existing, updates) {
 }
 
 export function registerSalesRoutes(app) {
+  app.post("/api/sales/manual", requireProtectedConfigWrite, requireJsonBody, (req, res) => {
+    try {
+      const { created, receipt } = recordManualSale(req.body);
+      res.status(created ? 201 : 200).json(receipt);
+    } catch (error) {
+      res.status(error.status || 500).json({ error: error.message });
+    }
+  });
+
   app.get("/api/sales", (_req, res) => {
     try {
       res.json(toCamelArray(all("SELECT * FROM sales ORDER BY date DESC"), SALE_FIELD_MAP));
@@ -99,7 +118,7 @@ export function registerSalesRoutes(app) {
       const linkedOrderId = body.order_id || null;
       const linkedOrder = linkedOrderId
         ? get(
-          `SELECT id, item_id, listing_id, sale_price, sold_at, platform, buyer_handle, sale_id
+          `SELECT id, item_id, listing_id, sale_price, sold_at, platform, buyer_handle, sale_id, external_order_id
            FROM orders
             WHERE id = ?`,
           [linkedOrderId],
@@ -108,6 +127,7 @@ export function registerSalesRoutes(app) {
       if (linkedOrderId && !linkedOrder) {
         return res.status(404).json({ error: "linked order not found" });
       }
+      if (linkedOrder?.external_order_id) return res.status(409).json({ error: "Marketplace manages the order's sale links" });
       if (
         linkedOrder
         && body.listing_id
@@ -181,8 +201,8 @@ export function registerSalesRoutes(app) {
         run(
           `INSERT INTO sales (id, card_id, order_id, card_name, card_set, sale_price,
            cost_basis, platform, buyer_handle, fees, shipping_cost, packaging_cost,
-           grading_cost, tax_collected, payout_amount, net_profit, listing_id, date)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           grading_cost, tax_collected, payout_amount, net_profit, tracking_number, listing_id, date)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
             id,
             linkedCardId,
@@ -200,6 +220,7 @@ export function registerSalesRoutes(app) {
             body.tax_collected || 0,
             body.payout_amount || 0,
             body.net_profit || 0,
+            body.tracking_number || null,
             linkedListingId,
             saleDate,
           ],

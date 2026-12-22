@@ -60,6 +60,9 @@ export async function tradingApiCall(callName, xmlBody, { beforeSend, compatibil
     throw error;
   }
   if (["AddItem", "AddFixedPriceItem"].includes(callName) && !["Success", "Warning"].includes(ack)) throw new Error("eBay returned no successful publication acknowledgement; check Seller Hub before retrying.");
+  if (["EndItem", "ReviseItem"].includes(callName) && !["Success", "Warning"].includes(ack)) {
+    throw new Error("eBay returned no successful " + callName + " acknowledgement. Check Seller Hub.");
+  }
   return text;
 }
 

@@ -249,6 +249,17 @@ export function createTables(db) {
       created_at TEXT DEFAULT (datetime('now'))
     );
 
+    -- Held orders have no sales yet. Retain every matched card so a second
+    -- card on the same order cannot be sold separately while payment clears.
+    CREATE TABLE IF NOT EXISTS ebay_order_lines (
+      order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      listing_id TEXT NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES user_items(id) ON DELETE CASCADE,
+      PRIMARY KEY (order_id, listing_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ebay_order_lines_item ON ebay_order_lines(item_id);
+    CREATE INDEX IF NOT EXISTS idx_ebay_order_lines_listing ON ebay_order_lines(listing_id);
+
     CREATE TABLE IF NOT EXISTS shipments (
       id TEXT PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,

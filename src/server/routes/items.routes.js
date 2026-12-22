@@ -11,7 +11,14 @@ import { uid } from "./shared.js";
 
 // Shared by PUT /api/items/:id and the POST upsert path. `body` is the merged
 // snake_case row ({ ...existing, ...updates }).
-function updateItemRow(id, body) {
+function updateItemRow(id, body, existing) {
+  // Only the sale / marketplace lifecycle may reopen a sold card. A delayed
+  // edit from a second device must not erase proceeds or undo fulfillment.
+  if (existing.status === "sold" || existing.sale_status === "sold") {
+    for (const key of ["status", "listing_status", "sale_status", "sold_at", "profit_realized", "listed_on"]) {
+      body[key] = existing[key];
+    }
+  }
   run(
     `UPDATE user_items SET
       parallel_id=?, intake_batch_id=?, purchase_id=?, name=?, player_name=?,
@@ -150,7 +157,7 @@ export function registerItemRoutes(app) {
         merged.type = body.type || existing.type;
         merged.condition = body.condition || existing.condition;
         merged.status = existing.status === "sold" ? "sold" : body.status || existing.status;
-        updateItemRow(existing.id, merged);
+        updateItemRow(existing.id, merged, existing);
         return res.json(
           toCamel(get("SELECT * FROM user_items WHERE id = ?", [existing.id]), ITEM_FIELD_MAP),
         );
@@ -245,7 +252,7 @@ export function registerItemRoutes(app) {
       if (!existing) return res.status(404).json({ error: "Item not found" });
 
       const body = { ...existing, ...toSnake(req.body) };
-      updateItemRow(req.params.id, body);
+      updateItemRow(req.params.id, body, existing);
       res.json(
         toCamel(get("SELECT * FROM user_items WHERE id = ?", [req.params.id]), ITEM_FIELD_MAP),
       );

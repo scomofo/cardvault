@@ -41,8 +41,23 @@ export function listingPreparationIssue(card, price) {
   return null;
 }
 
+export function orderContents(sales, catalog) {
+  const cards = new Map(catalog.map((card) => [card.id, card]));
+  const orders = new Map();
+  for (const sale of sales) {
+    if (!sale.orderId) continue;
+    const card = cards.get(sale.cardId);
+    if (!orders.has(sale.orderId)) orders.set(sale.orderId, []);
+    orders.get(sale.orderId).push({
+      id: sale.id, name: sale.cardName || card?.name || "Unnamed card",
+      location: card?.storageLocation || card?.binder,
+    });
+  }
+  return orders;
+}
+
 export function deriveSellerWorkflow({ catalog = [], listings = [], orders = [] } = {}) {
-  const groups = { prepare: prepareListingCandidates(catalog, listings, orders), drafts: [], review: [], live: [], handoff: [], publishing: [], ship: [], awaitingPayment: [] };
+  const groups = { prepare: prepareListingCandidates(catalog, listings, orders), drafts: [], review: [], live: [], handoff: [], publishing: [], ship: [], awaitingPayment: [], heldOrders: [] };
   for (const listing of listings) {
     if (!listing.id) continue;
     const lifecycle = listingLifecycle(listing);
@@ -54,12 +69,16 @@ export function deriveSellerWorkflow({ catalog = [], listings = [], orders = [] 
     if (!order.id) continue;
     const fulfillment = order.fulfillmentStatus || order.fulfillment_status || "pending";
     const payment = order.paymentStatus || order.payment_status;
+    if (["refunded", "cancelled", "needs_review"].includes(payment)) {
+      groups.heldOrders.push(order);
+      continue;
+    }
     if (!OPEN_FULFILLMENT.has(fulfillment)) continue;
     if (payment === "paid") groups.ship.push(order);
     else if (payment === "awaiting_payment" || payment === "pending") groups.awaitingPayment.push(order);
   }
   groups.ship.sort((a, b) => String(a.soldAt || a.sold_at || "").localeCompare(String(b.soldAt || b.sold_at || "")));
-  const nextGroup = ["ship", "review", "drafts", "prepare", "handoff", "publishing", "awaitingPayment", "live"].find((key) => groups[key].length) || "prepare";
+  const nextGroup = ["ship", "review", "heldOrders", "drafts", "prepare", "handoff", "publishing", "awaitingPayment", "live"].find((key) => groups[key].length) || "prepare";
   return { ...groups, nextGroup };
 }
 

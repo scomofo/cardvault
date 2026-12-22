@@ -70,3 +70,37 @@ test("manual sale remains sold after delayed draft sync despite a draft channel"
   assert.equal(items.status, 200);
   assert.equal((await items.json()).find((item) => item.id === "card").status, "sold");
 });
+
+test("generic writes preserve eBay claims, inventory identity and confirmed price but allow draft edits", async (t) => {
+  const { baseUrl, dbPath } = await startTestServer(t, { dirPrefix: "cardvault-ebay-delayed-write-" });
+  const db = new Database(dbPath);
+  t.after(() => db.close());
+  for (const id of ["first", "other"]) {
+    assert.equal((await request(baseUrl, "/items", "POST", { id, name: id })).status, 201);
+  }
+  const draft = { id: "draft", cardId: "first", platform: "ebay", startPrice: 10, status: "draft" };
+  assert.equal((await request(baseUrl, "/listings", "POST", draft)).status, 201);
+  db.prepare("INSERT INTO listing_channels(id,listing_id,marketplace,status) VALUES ('ch','draft','ebay','draft')").run();
+  const edit = await request(baseUrl, "/listings/draft", "PUT", { ...draft, startPrice: 17 });
+  assert.equal(edit.status, 200);
+  assert.equal((await edit.json()).startPrice, 17);
+  for (const state of ["publishing", "publish_unknown", "active", "revised", "sold"]) {
+    const id = ["publishing", "publish_unknown"].includes(state) ? null : "123";
+    const listingStatus = id ? (state === "sold" ? "sold" : "active") : "draft";
+    db.prepare("UPDATE listing_channels SET status=?,external_listing_id=? WHERE id='ch'").run(state, id);
+    db.prepare("UPDATE listings SET status=?,publish_status=?,external_listing_id=? WHERE id='draft'").run(listingStatus, state, id);
+    if (state !== "sold") assert.equal((await request(baseUrl, "/listings/draft", "DELETE")).status, 409);
+    for (const method of ["POST", "PUT"]) {
+      const response = await request(baseUrl, method === "POST" ? "/listings" : "/listings/draft", method,
+        { ...draft, cardId: "other", platform: "shopify", notes: "Aisle 2" });
+      assert.equal(response.status, 200);
+      const saved = await response.json();
+      assert.equal(saved.cardId, "first");
+      assert.equal(saved.platform, "ebay");
+      assert.equal(saved.startPrice, 17);
+      assert.equal(saved.publishStatus, state);
+      assert.equal(saved.status, listingStatus);
+      assert.equal(saved.notes, "Aisle 2");
+    }
+  }
+});

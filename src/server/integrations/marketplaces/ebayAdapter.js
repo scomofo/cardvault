@@ -1,3 +1,5 @@
+import { fulfillmentOrder } from "../ebay/fulfillmentOrder.js";
+import { money } from "../../services/listings/ebayListingDefinition.js";
 import { REVIEWED_DEFINITION } from "../../services/batchPublish/reviewedDefinition.js";
 import { MarketplaceAdapter } from "./marketplaceAdapter.js";
 import { get } from "../../database.js";
@@ -95,22 +97,34 @@ export class EbayAdapter extends MarketplaceAdapter {
    * Revise a listing on eBay.
    */
   async revise(listing, overrides = {}) {
-    if (!this.isConnected()) return super.revise(listing, overrides);
-    const merged = { ...listing, ...overrides };
-    const xml = listingToTradingXml(merged, merged);
-    const itemXml = xml.replace("</Item>", "<ItemID>" + (listing.external_listing_id || listing.externalListingId) + "</ItemID></Item>");
-    await reviseItem(itemXml);
-    return { marketplace: this.marketplace, externalListingId: listing.external_listing_id || listing.externalListingId, status: "revised", syncedAt: new Date().toISOString() };
+    const itemId = this.remoteItemId(listing);
+    if (!itemId) throw new Error("Only a confirmed eBay listing can be repriced.");
+    const price = money(overrides.startPrice ?? overrides.start_price, "price", true);
+    // Revise only the price. Rebuilding the create XML here would replace
+    // the policies and item specifics the seller originally approved.
+    const confirmedId = await reviseItem(`<Item><StartPrice>${price.toFixed(2)}</StartPrice><ItemID>${itemId}</ItemID></Item>`);
+    if (/^\d+$/.test(itemId) && confirmedId !== itemId) throw new Error("eBay confirmed a different listing. Check Seller Hub.");
+    return { marketplace: this.marketplace, externalListingId: itemId, status: "revised", startPrice: price, syncedAt: new Date().toISOString() };
+  }
+
+  remoteItemId(listing) {
+    const id = String(listing.external_listing_id || listing.externalListingId || "");
+    if (!id || id === this.buildExternalId(listing.id)) return null;
+    if (!this.isConnected()) throw new Error("Reconnect eBay before changing a live listing.");
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("Invalid eBay listing ID.");
+    return id;
   }
 
   /**
    * End a listing on eBay.
    */
   async end(listing) {
-    if (!this.isConnected()) return super.end(listing);
-    const itemId = listing.external_listing_id || listing.externalListingId;
+    const itemId = this.remoteItemId(listing);
     if (itemId) await endItem(itemId);
-    return { marketplace: this.marketplace, externalListingId: itemId, status: "ended", syncedAt: new Date().toISOString() };
+    else if (["publishing", "publish_unknown", "needs_review", "active", "revised"].includes(listing.channel_status || listing.publish_status)) {
+      throw new Error("Check Seller Hub before ending a listing without a confirmed eBay ID.");
+    }
+    return { marketplace: this.marketplace, externalListingId: itemId || undefined, status: "ended", syncedAt: new Date().toISOString() };
   }
 
   buildListingSku(listing) {
@@ -125,65 +139,24 @@ export class EbayAdapter extends MarketplaceAdapter {
     return `creationdate:[${new Date(startTime).toISOString()}..]`;
   }
 
-  readAmountValue(amountLike) {
-    const value = amountLike?.value ?? amountLike;
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? numeric : null;
-  }
-
   findMatchingLineItem(order, listing) {
     const itemId = String(listing.external_listing_id || listing.externalListingId || "");
     const sku = this.buildListingSku(listing);
     return (order?.lineItems || []).find((lineItem) =>
-      String(lineItem?.legacyItemId || "") === itemId ||
-      String(lineItem?.sku || "") === sku,
+      lineItem?.legacyItemId ? String(lineItem.legacyItemId) === itemId : String(lineItem?.sku || "") === sku,
     ) || null;
   }
 
   extractShippingAddress(order) {
     const shipTo = order?.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo;
     const buyerAddress = order?.buyer?.buyerRegistrationAddress?.contactAddress;
-    return shipTo || buyerAddress || null;
-  }
-
-  computeLineItemTax(lineItem) {
-    if (!Array.isArray(lineItem?.taxes)) return null;
-    const values = lineItem.taxes
-      .map((tax) => this.readAmountValue(tax?.amount))
-      .filter((value) => value != null);
-    if (values.length === 0) return null;
-    return values.reduce((sum, value) => sum + value, 0);
-  }
-
-  extractFinancials(order, lineItem) {
-    return {
-      salePrice:
-        this.readAmountValue(lineItem?.total) ??
-        this.readAmountValue(order?.pricingSummary?.total) ??
-        this.readAmountValue(order?.pricingSummary?.priceSubtotal),
-      shippingCharge:
-        this.readAmountValue(lineItem?.deliveryCost?.shippingCost) ??
-        this.readAmountValue(order?.pricingSummary?.deliveryCost),
-      taxCollected:
-        this.computeLineItemTax(lineItem) ??
-        this.readAmountValue(order?.pricingSummary?.tax),
-      payoutAmount:
-        this.readAmountValue(order?.paymentSummary?.totalDueSeller) ??
-        this.readAmountValue(order?.paymentSummary?.payments?.[0]?.amount),
-    };
+    return shipTo?.contactAddress || shipTo || buyerAddress || null;
   }
 
   buildSoldPayload(order, lineItem) {
     const shippingAddress = this.extractShippingAddress(order);
-    const financials = this.extractFinancials(order, lineItem);
     return {
-      orderId: order?.orderId || null,
-      externalOrderId: order?.orderId || null,
-      buyerHandle: order?.buyer?.username || order?.buyer?.userId || null,
-      salePrice: financials.salePrice,
-      shippingCharge: financials.shippingCharge,
-      taxCollected: financials.taxCollected,
-      payoutAmount: financials.payoutAmount,
+      ...fulfillmentOrder(order, lineItem),
       shippingAddress: shippingAddress
         ? {
             countryCode: shippingAddress.countryCode || null,
@@ -192,9 +165,6 @@ export class EbayAdapter extends MarketplaceAdapter {
             stateOrProvince: shippingAddress.stateOrProvince || null,
           }
         : null,
-      lineItemId: lineItem?.lineItemId || null,
-      legacyItemId: lineItem?.legacyItemId || null,
-      sku: lineItem?.sku || null,
     };
   }
 
@@ -218,11 +188,12 @@ export class EbayAdapter extends MarketplaceAdapter {
   }
 
   async sync(listing) {
+    const itemId = listing.external_listing_id || listing.externalListingId;
     if (!this.isConnected()) {
+      if (itemId && itemId !== this.buildExternalId(listing.id)) throw new Error("Reconnect eBay to refresh order status.");
       return super.sync(listing);
     }
 
-    const itemId = listing.external_listing_id || listing.externalListingId;
     if (!itemId) {
       return { marketplace: this.marketplace, externalListingId: null,
         status: listing.channel_status || listing.channelStatus || "draft", payload: listing };
@@ -232,6 +203,7 @@ export class EbayAdapter extends MarketplaceAdapter {
     if (!order) {
       return {
         marketplace: this.marketplace,
+        noMatchingOrder: true,
         externalListingId: itemId,
         status: listing.channel_status || listing.channelStatus || listing.status || "draft",
         payload: listing,

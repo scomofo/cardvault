@@ -30,7 +30,7 @@ export function normalizeConfig(input = {}) {
   return config;
 }
 
-function money(value, label, positive = false) {
+export function money(value, label, positive = false) {
   if ((typeof value !== "number" && typeof value !== "string") || String(value).trim() === "" || !Number.isFinite(Number(value)) || Number(value) < (positive ? 0.01 : 0) || Number(value) > 1000000) fail(`Invalid ${label}`, 400);
   return Math.round(Number(value) * 100) / 100;
 }

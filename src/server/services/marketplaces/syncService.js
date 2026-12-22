@@ -1,6 +1,7 @@
 import { all, get, run, runInImmediateTransaction } from "../../database.js";
 import { uid } from "../../routes/shared.js";
 import { getMarketplaceAdapter, listSupportedMarketplaces } from "../../integrations/marketplaces/marketplaceRegistry.js";
+import { syncEbayOrder } from "./ebayOrderSync.js";
 import { reconcileSyncResult } from "./syncReconciler.js";
 import { refreshListingAggregateState } from "./listingAggregateState.js";
 
@@ -396,7 +397,14 @@ export async function syncMarketplaceListings(marketplace, listingId = null) {
       continue;
     }
 
-    const reconciliation = reconcileSyncResult(listing, channel, synced);
+    if (channel.marketplace === "ebay" && synced.noMatchingOrder) {
+      // The absence of a match is no evidence of a sale or payment change.
+      results.push({ channelId: channel.id, synced, sale: null, order: null, reconciliation: null });
+      continue;
+    }
+    const ebayOrder = channel.marketplace === "ebay" && Array.isArray(synced.payload?.orderLines);
+    // A matched order is the expected transition. Payment is checked below.
+    const reconciliation = reconcileSyncResult(listing, channel, ebayOrder ? { ...synced, status: channel.status } : synced);
     const normalizedSynced = {
       ...synced,
       externalListingId: synced.externalListingId || reconciliation.remoteState.externalListingId,
@@ -423,6 +431,13 @@ export async function syncMarketplaceListings(marketplace, listingId = null) {
     if (!reconciliation.safeToApply) {
       persistBlockingReconciliationConflict(listing.id, channel.id, reconciliation);
       results.push({ channelId: channel.id, synced: normalizedSynced, sale: null, reconciliation });
+      continue;
+    }
+
+    if (ebayOrder) {
+      const result = runInImmediateTransaction(() =>
+        syncEbayOrder(listing, channel, normalizedSynced, extractMarketplaceOrderMetadata(normalizedSynced)));
+      results.push({ channelId: channel.id, synced: normalizedSynced, ...result, reconciliation });
       continue;
     }
 
