@@ -7,7 +7,7 @@ import CameraControls from "./scan/CameraControls";
 import "../styles/camera.css";
 import { checkImageQuality } from "../lib/storage";
 
-export default function Camera({ side, image, onCapture, onRetake, compact, continuous = false, disabled = false, onBusyChange }) {
+export default function Camera({ side, image, onCapture, onRetake, compact, continuous = false, disabled = false, onBusyChange, batchStatus }) {
   const [capturedImage, setCapturedImage] = useState(null);
   const [qualityWarning, setQualityWarning] = useState(null);
   const captureWithCheck = (dataUrl) => {
@@ -115,6 +115,7 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
       <canvas ref={camera.canvasRef} style={{ display: "none" }} />
       {camera.live && (
         <>
+          {batchStatus}
           <div className="text-xs mt-6" role="status">
             {camera.settings.label || "Connected camera"}
             {camera.settings.width && camera.settings.height ? " · Preview " + camera.settings.width + " × " + camera.settings.height : ""}

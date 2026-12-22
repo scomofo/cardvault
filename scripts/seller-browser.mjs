@@ -268,7 +268,14 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
     }), [545, 727]);
     await button(/Capture back/).waitFor();
     await page.keyboard.press("Space");
-    await button("Review 1 card").waitFor();
+    const progress = page.locator(".capture-progress");
+    await progress.getByText("1 in batch").waitFor();
+    await page.keyboard.press("Space");
+    await progress.getByText(/Flip for the back/).waitFor();
+    await page.keyboard.press("Space");
+    await progress.getByText("2 in batch").waitFor();
+    const progressBox = await progress.boundingBox();
+    assert.ok(progressBox.y > 0 && progressBox.y + progressBox.height < 840);
     assert.equal(await page.evaluate(() => window.phoneTest.requests.length), 1);
     await button("Stop camera").click();
     assert.equal(await page.evaluate(() => window.phoneTest.track.readyState), "ended");
@@ -277,7 +284,7 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
     await page.evaluate(() => window.phoneTest.track.dispatchEvent(new Event("ended")));
     await page.getByText(/Camera disconnected/).waitFor();
     assert.equal(await page.locator("video").isVisible(), false);
-    await button("Review 1 card").click();
-    await button(/Needs review 1/).waitFor();
+    await button("Review 2 cards").click();
+    await button(/Needs review 2/).waitFor();
   });
 }

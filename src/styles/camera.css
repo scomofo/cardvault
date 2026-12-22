@@ -25,6 +25,17 @@
   max-width: none;
   max-height: none;
 }
+.capture-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 540px;
+  margin: 8px auto;
+  font-size: .875rem;
+}
+.capture-progress strong { color: var(--acc2); margin-right: 10px; }
 .camera-controls {
   font-size: .85rem;
   margin-top: 12px;

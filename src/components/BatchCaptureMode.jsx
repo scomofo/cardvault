@@ -52,7 +52,15 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
           <span className="badge badge-acc">{queue.length} cards in batch</span>
         </div>
         <Camera side={front ? "back" : "front"} continuous onCapture={capture}
-          onBusyChange={setCaptureBusy} disabled={saving} />
+          onBusyChange={setCaptureBusy} disabled={saving || !!back}
+          batchStatus={<div className="capture-progress">
+            <span role="status">
+              <strong>{queue.length} in batch</strong>
+              {saving ? "Saving pair…" : error ? "Save failed. Retry below." : front ? "Flip for the back" : queue.length ? "Ready for the next front" : "Start with the front"}
+            </span>
+            <button className="btn btn-outline btn-sm" disabled={busy || (!queue.length && !front)}
+              onClick={() => leave(true)}>Review batch</button>
+          </div>} />
         {error && <p role="alert" className="text-xs text-red mt-8">{error}</p>}
         {front && (
           <div className="mt-8 text-center">
