@@ -1,6 +1,66 @@
-.token-usage { margin-top: 8px; font-size: .81rem; color: var(--tx2); line-height: 1.5; font-variant-numeric: tabular-nums; }
-.token-usage summary { padding: 5px 0; cursor: pointer; }
-.token-usage .token-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--brd); }
-.token-usage strong { color: var(--tx); }
-.token-usage p { margin: 4px 0; }
-.token-usage [role=alert] { color: var(--red); }
+.token-usage {
+  container-type: inline-size;
+  background: var(--s1);
+  border: 1px solid var(--brd2);
+  border-radius: var(--radius);
+  margin: 10px 0 14px;
+  font-size: .875rem;
+  color: var(--tx2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+details.token-usage > summary { padding: 12px 16px; cursor: pointer; }
+.token-usage > summary::marker, .token-usage a { color: var(--acc2); }
+.token-usage > summary span { float: right; font-weight: 400; }
+.token-usage strong, .token-usage h3, .token-usage h4, .token-usage label { color: var(--tx); }
+.token-usage h3 { font-size: 1rem; margin: 0; }
+.token-usage h4 { margin: 14px 0 6px; font-size: .875rem; }
+.token-usage p { margin: 6px 0; }
+.token-usage [role=alert], .token-usage small { color: var(--red); }
+.token-usage .inp[aria-invalid=true] { border-color: var(--red); }
+.cost-calculator, .cost-recorded { padding: 14px 16px; border-top: 1px solid var(--brd); }
+.cost-row { display: flex; align-items: baseline; justify-content: space-between; gap: 3px 12px; flex-wrap: wrap; }
+.cost-row:has(h3) { margin-bottom: 10px; align-items: center; }
+.cost-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 10px 14px; }
+.cost-fields label { display: flex; flex-direction: column; min-width: 0; }
+.cost-fields label span { flex: 1; }
+.cost-fields .inp { font-size: 1rem; padding: 8px 10px; min-height: 42px; margin-top: 4px; }
+.cost-fields .inp:disabled { opacity: .6; }
+.cost-results {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: var(--s2); border: 1px solid var(--brd); border-radius: var(--radius);
+  gap: 12px 30px; padding: 16px; margin: 14px 0 10px;
+}
+.cost-total { display: grid; margin-bottom: 12px; }
+.cost-total strong { color: var(--acc2); font-size: 1.65rem; line-height: 1.35; letter-spacing: -.02em; }
+.cost-results table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: right; }
+.cost-results th, .cost-results td { padding: 5px 8px; text-align: right; }
+.cost-results th:first-child { text-align: left; width: 28%; }
+.cost-results tbody tr { border-top: 1px solid var(--brd2); color: var(--tx); }
+.cost-results tbody th { font-weight: 500; }
+.cost-results .cost-current { background: var(--acc-bg); color: var(--acc2); font-weight: 700; }
+.cost-results .cost-unit { grid-column: 1 / -1; margin: 0; padding-top: 10px; border-top: 1px solid var(--brd2); }
+.cost-options { padding-top: 12px; }
+.cost-check { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.cost-check input { width: 18px; height: 18px; accent-color: var(--acc-solid); }
+.cost-toggle { margin-top: 6px; }
+.cost-recorded { background: var(--bg); border-radius: 0 0 var(--radius) var(--radius); }
+.token-row { padding: 8px 0; border-top: 1px solid var(--brd); }
+.token-row > span, .cost-recorded p, .cost-calculator p { font-size: .8125rem; }
+.cost-warning { grid-column: 1 / -1; color: var(--tx); border-left: 3px solid var(--orange); background: var(--orange-bg); padding: 8px 12px; font-size: .875rem; margin: 8px 0 14px; }
+@container (min-width: 671px) {
+  .cost-calculator > .cost-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container (max-width: 670px) {
+  .token-usage > summary span { display: block; float: none; margin-top: 2px; }
+  .cost-results { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .cost-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cost-results th, .cost-results td { padding: 6px 2px; }
+  .cost-row:has(h3) { gap: 8px; }
+}
+@container (max-width: 350px) {
+  .cost-results { font-size: .8125rem; padding: 10px; }
+  .cost-calculator, .cost-recorded, details.token-usage > summary { padding: 12px; }
+  .cost-fields { gap: 10px; }
+}

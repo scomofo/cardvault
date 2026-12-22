@@ -63,6 +63,40 @@ test("cache hits and local matches make no additional token entries", async (t) 
   assert.deepEqual(readTokenUsage().identify, { requests: 1, input: 100, output: 10 });
 });
 
+test("observed search and cache counts extend legacy totals, including incomplete replies with no search", async (t) => {
+  const extra = { "x-cardvault-cached-tokens": "60", "x-cardvault-cache-write-tokens": "25" };
+  const stored = device(t, async (url) => Response.json({ name: "Card" }, {
+    status: url.endsWith("/research") ? 502 : 200, headers: { ...headers(100, 10), ...extra },
+  }));
+  stored.set("cv8_openaiTokenUsage", JSON.stringify({ identify: empty, research: { requests: 2, input: 199, output: 9 } }));
+  extra["x-cardvault-web-searches"] = "0";
+  await assert.rejects(researchCard({}), { status: 502 });
+  assert.deepEqual(readTokenUsage().research, {
+    requests: 3, input: 299, output: 19, cached: 60, cacheWrites: 25, searches: 0, measuredRequests: 1,
+  });
+  extra["x-cardvault-web-searches"] = "1";
+  await assert.rejects(researchCard({}), { status: 502 });
+  await identify();
+  assert.deepEqual(readTokenUsage(), {
+    identify: { requests: 1, input: 100, output: 10, cached: 60, cacheWrites: 25 },
+    research: { requests: 4, input: 399, output: 29, cached: 120, cacheWrites: 50, searches: 1, measuredRequests: 2 },
+  });
+  assert.deepEqual(JSON.parse(stored.get("cv8_openaiTokenUsage")), readTokenUsage());
+  assert.equal(resetTokenUsage(), true);
+  assert.deepEqual(readTokenUsage(), { identify: empty, research: empty });
+});
+
+test("invalid optional counts never replace or inflate valid token totals", async (t) => {
+  const stored = device(t, async () => Response.json({}, { headers: {
+    ...headers(100, 10), "x-cardvault-cached-tokens": "75", "x-cardvault-cache-write-tokens": "26",
+    "x-cardvault-web-searches": "-1",
+  } }));
+  const research = { requests: 1, input: 200, output: 20, cached: 190, cacheWrites: 40, searches: 1, measuredRequests: 2 };
+  stored.set("cv8_openaiTokenUsage", JSON.stringify({ identify: empty, research }));
+  await researchCard({});
+  assert.deepEqual(readTokenUsage().research, { requests: 2, input: 300, output: 30 });
+});
+
 test("missing or malformed headers are ignored and storage failures do not affect the AI reply", async (t) => {
   let reported;
   device(t, async () => Response.json({ name: "Card" }, { headers: reported }));

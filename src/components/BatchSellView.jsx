@@ -59,7 +59,8 @@ export default function BatchSellView({ onNavigate, startCapture = false }) {
       <StorageSequencePanel actions={actions} disabled={disabled} />
     </div>
     <AutoIdentify onNavigate={onNavigate} />
-    {!capture && <TokenUsage />}
+    <TokenUsage warningOnly={capture} selected={actions.plan.selected.length}
+      identifyCount={!capture && actions.auto.provider === "openai" ? identifyCount : 0} />
     {recognition.paused && <p className="batch-warning" role="alert">Identification paused. {recognition.paused} Use Identify selected to resume.</p>}
     {recognition.pending > 0 && <div className="batch-toolbar mb-12">
       <span className="batch-help" role="status">{report}. Keep Batch open until finished.</span>

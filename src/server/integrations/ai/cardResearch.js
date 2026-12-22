@@ -102,7 +102,12 @@ export async function researchCard(input, key, signal, onUsage) {
     return { status: response.status, body: { error: "Card research failed." } };
   }
   const result = await response.json();
-  onUsage?.(result?.usage);
+  // Page opens and in-page finds are also web_search_call items. Missing
+  // action details mean an unknown count, distinct from zero searches.
+  const calls = Array.isArray(result?.output) ? result.output.filter((item) => item?.type === "web_search_call") : null;
+  const searches = calls?.every((item) => item.action?.type)
+    ? calls.filter((item) => item.action.type === "search").length : undefined;
+  onUsage?.(result?.usage, searches);
   const readable = Array.isArray(result?.output) && result.output.some((item) =>
     item?.type === "message" && Array.isArray(item.content) && item.content.some((part) =>
       part?.type === "output_text" && typeof part.text === "string" && part.text.trim()));

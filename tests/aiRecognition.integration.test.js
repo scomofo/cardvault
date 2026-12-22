@@ -16,7 +16,8 @@ const candidate = {
   evidence: "Back shows #001.", uncertainties: ["Finish obscured"], variantStatus: "unclear",
 };
 function openAiReply(result) {
-  return { status: "completed", usage: { input_tokens: 1234, output_tokens: 156 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] };
+  const usage = { input_tokens: 1234, output_tokens: 156, input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 128 } };
+  return { status: "completed", usage, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] };
 }
 
 test("the local identification routes require a session, isolate credentials and share a request budget", async (t) => {
@@ -84,8 +85,14 @@ test("the local identification routes require a session, isolate credentials and
   }
   assert.equal(calls.length, 0);
   const identified = await request("ai/identify", input);
+  assert.equal(identified.status, 200);
   assert.equal(identified.headers.get("X-CardVault-Input-Tokens"), "1234");
   assert.equal(identified.headers.get("X-CardVault-Output-Tokens"), "156");
+  assert.equal(identified.headers.get("X-CardVault-Cached-Tokens"), "1024");
+  assert.equal(identified.headers.get("X-CardVault-Cache-Write-Tokens"), "128");
+  assert.equal(identified.headers.get("X-CardVault-Web-Searches"), null);
+  assert.match(identified.headers.get("Access-Control-Expose-Headers"), /X-CardVault-Cached-Tokens/);
+  assert.match(identified.headers.get("Access-Control-Expose-Headers"), /X-CardVault-Cache-Write-Tokens/);
   assert.deepEqual(await identified.json(), candidate);
   assert.deepEqual(await (await request("ai/identify", { front, back })).json(), candidate);
   assert.equal(calls.length, 2);
