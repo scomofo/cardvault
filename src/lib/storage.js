@@ -117,6 +117,33 @@ export async function listChecklists() {
   });
 }
 
+// Older checklist imports do not have set metadata. Page through their index
+// only when the set picker is opened, keeping at most one page of rows here.
+export async function checklistSets() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const sets = new Map();
+    const tx = db.transaction(CODES);
+    const store = tx.objectStore(CODES);
+    tx.onabort = () => reject(tx.error || new Error("Could not read checklist sets."));
+    tx.oncomplete = () => resolve([...sets.values()].sort((a, b) => b.year.localeCompare(a.year) || a.set.localeCompare(b.set)));
+    function page(after) {
+      const request = store.getAll(after, 500);
+      request.onsuccess = () => {
+        const rows = request.result;
+        for (const row of rows) {
+          for (const { set, year } of row.cards) {
+            if (set && year) sets.set(JSON.stringify([set.toLowerCase(), year]), { set, year: String(year) });
+          }
+        }
+        const last = rows.at(-1);
+        if (rows.length === 500) page(IDBKeyRange.lowerBound([last.name, last.code], true));
+      };
+    }
+    page();
+  });
+}
+
 export async function checklistMatches(code) {
   if (!code) return [];
   const db = await openDB();

@@ -1,3 +1,4 @@
+import { checkLockedSuggestion } from "./ocrMatch.js";
 import { normalizeIdentity } from "./aiIdentity.js";
 
 const identityFields = ["name", "set", "year", "number", "type", "sport", "manufacturer", "team", "parallel", "rarity"];
@@ -71,7 +72,10 @@ export function applyIdentification(entry, result) {
 export function applyPriceSearchIdentity(entry, result) {
   if (locked(entry)) return entry;
   const suggestion = normalizeIdentity(result);
-  if (!suggestion || disagreements(entry, { ...suggestion, parallel: result.parallel }).length) return entry;
+  const conflict = () => ({ ...entry, error: "Pricing result conflicts with this card. Check the set, year, number and variant.",
+    priceConflict: { name: result.name, results: result.results || [] } });
+  try { checkLockedSuggestion(result, entry.setLock); } catch { return conflict(); }
+  if (!suggestion || disagreements(entry, { ...suggestion, parallel: result.parallel }).length) return conflict();
   const merged = entry.identityConfirmed || entry.identification?.suggestion ? entry : fillBlanks(entry, suggestion, false);
   if (entry.price || entry.priceEdited || !(result.priceEstimate?.mid > 0)) return merged;
   const price = String(result.priceEstimate.mid);
@@ -80,7 +84,17 @@ export function applyPriceSearchIdentity(entry, result) {
 
 export function editIdentityField(entry, field, value) {
   if (locked(entry)) return entry;
-  const next = { ...entry, card: { ...entry.card, [field]: value }, error: null };
+  const next = { ...entry, card: { ...entry.card, [field]: value }, error: null, reviewStamp: null };
+  if (entry.card[field] !== value) {
+    next.researchFlag = undefined;
+    next.priceConflict = null;
+  }
+  if (entry.card[field] !== value && entry.card.priceEstimate?.evidence === "ai_estimate_unverified") {
+    delete next.card.priceEstimate;
+    delete next.card.priceHistory;
+    if (!entry.priceEdited && entry.estimatedPrice === entry.price) next.price = "";
+    next.estimatedPrice = null;
+  }
   if (field === "condition") return { ...next, conditionConfirmed: false };
   if (!identityFields.includes(field)) return next;
   // An intentional blank and a seller retyping the same value are edits too.
@@ -103,5 +117,6 @@ export function replaceEntryPhoto(entry, side, imageId) {
   return { ...entry, card, [side + "ImgId"]: imageId, generatedIdentity: {},
     price: entry.estimatedPrice === entry.price && !entry.priceEdited ? "" : entry.price,
     estimatedPrice: null, identification: null, confidenceLabel: null, stage: "review",
+    priceConflict: null, reviewStamp: null, researchFlag: undefined,
     identityConfirmed: false, conditionConfirmed: false, error: null };
 }

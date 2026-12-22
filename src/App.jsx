@@ -9,10 +9,10 @@ import LandingView from "./components/LandingView.jsx";
 import { fetchMe, logout, clearToken } from "./lib/authApi.js";
 import DashboardView from "./components/DashboardView";
 import { AutoIdentifyProvider } from "./components/AutoIdentify";
-import ScanView from "./components/ScanView";
 import CatalogView from "./components/CatalogView";
 import SalesFlow from "./components/SalesFlow";
 
+const ScanView = lazy(() => import("./components/ScanView"));
 const BatchView = lazy(() => import("./components/BatchView"));
 const BatchSellView = lazy(() => import("./components/BatchSellView"));
 const SetsView = lazy(() => import("./components/SetsView"));

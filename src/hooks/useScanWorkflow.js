@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useToast } from "../components/Toast";
 import { useData } from "../lib/DataContext";
 import { EMPTY_CARD, EMPTY_LISTING } from "../lib/constants";
+import { checkLockedSuggestion } from "../lib/ocrMatch";
+import { readSetLock } from "../lib/setLock";
 import { identifyFromPhotos } from "../lib/identifyFromPhotos";
 import { aiPrice, aiVisualSearch } from "../lib/ai";
 import { useAutoIdentify } from "./useAutoIdentify";
@@ -72,10 +74,11 @@ export function useScanWorkflow() {
   const autoProvider = enabled ? provider : null;
   const [autoResult, setAutoResult] = useState(null);
   const [identified, setIdentified] = useState(false);
+  const pairLock = useRef(null);
   const referenceCards = useRef(catalog);
   referenceCards.current = catalog;
   const [identifier] = useState(() => createScanIdentifier(
-    (front, back, options) => identifyFromPhotos(front, back, options, referenceCards.current), setAutoResult,
+    (front, back, options) => identifyFromPhotos(front, back, { ...options, setLock: pairLock.current }, referenceCards.current), setAutoResult,
   ));
   const editedFields = useRef(new Set());
   const manualRequest = useRef(null);
@@ -165,6 +168,7 @@ export function useScanWorkflow() {
   }
 
   function changePhoto(side, dataUrl) {
+    if (dataUrl && !(side === "front" ? backImg : frontImg)) pairLock.current = readSetLock();
     manualRequest.current?.abort();
     manualRequest.current = null;
     // A retake invalidates generated details and pricing, including a
@@ -282,6 +286,8 @@ export function useScanWorkflow() {
     const response = await aiVisualSearch(frontImg, backImg);
     if (front !== frontCaptureRef.current || back !== backCaptureRef.current) return;
     if (response?.name) {
+      try { checkLockedSuggestion(response, pairLock.current); }
+      catch (error) { setStatus(error.message); setVisualSearching(false); return; }
       setVisualSearchResult(response);
       applyIdentity(response, true);
       if (response.results?.length > 0) setResults(response.results);
@@ -303,6 +309,8 @@ export function useScanWorkflow() {
     const data = await aiPrice(searchQ);
     if (front !== frontCaptureRef.current || back !== backCaptureRef.current) return;
     if (data) {
+      try { checkLockedSuggestion(data.cardInfo || {}, pairLock.current); }
+      catch (error) { setStatus(error.message); setSearching(false); return; }
       setResults(data.results || []);
       setPriceEst({ ...(data.priceEstimate || {}), evidence: "ai_estimate_unverified", results: data.results || [] });
       setPriceHistory(data.priceHistory || []);
@@ -321,7 +329,7 @@ export function useScanWorkflow() {
     manualRequest.current = request;
     setRecognizing(true); setStatus("Identifying…");
     try {
-      const response = await identifyFromPhotos(frontImg, backImg, { provider, signal: request.signal }, catalog);
+      const response = await identifyFromPhotos(frontImg, backImg, { provider, signal: request.signal, setLock: pairLock.current }, catalog);
       if (request.signal.aborted) return;
       applyIdentity(response, true);
       setStatus(`✓ ${response.name} (${response.confidence})`);

@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { readSetLock } from "../lib/setLock";
 import BatchPhoto from "./batch/BatchPhoto";
 import Camera from "./Camera";
 import CaptureStationSetup from "./scan/CaptureStationSetup";
@@ -7,6 +8,7 @@ import { IconCheck, Spinner } from "./Icons";
 export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel, identificationSummary, autoProvider }) {
   const busyRef = useRef(false);
   const frontConsent = useRef(null);
+  const frontSettings = useRef(null);
   const [captureBusy, setCaptureBusy] = useState(false);
   const [error, setError] = useState("");
   const [front, setFront] = useState(null);
@@ -17,6 +19,7 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
   const saving = savingFrom !== null;
   const savedCount = savingFrom ?? queue.length;
   const busy = saving || captureBusy;
+  const lastLocation = queue[savedCount - 1]?.storageLocation;
 
   async function enqueue(backPhoto = back) {
     if (!front || busyRef.current) return false;
@@ -25,7 +28,7 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
     setBack(backPhoto);
     setError("");
     try {
-      const saved = await onAddToQueue({ front, back: backPhoto, allowAuto: !!autoProvider && frontConsent.current === autoProvider });
+      const saved = await onAddToQueue({ front, back: backPhoto, setLock: frontSettings.current, allowAuto: !!autoProvider && frontConsent.current === autoProvider });
       if (saved === false) throw new Error("The scan was not saved. Your photos are still here; retry before leaving.");
       setFront(null);
       setBack(null);
@@ -37,9 +40,14 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
   }
 
   function capture(dataUrl) {
-    if (busyRef.current) return;
-    if (!front) { frontConsent.current = autoProvider; setFront(dataUrl); setBack(null); setError(""); }
-    else return enqueue(dataUrl);
+    if (busyRef.current) return false;
+    if (front) return enqueue(dataUrl);
+    frontConsent.current = autoProvider;
+    frontSettings.current = readSetLock();
+    setFront(dataUrl);
+    setBack(null);
+    setError("");
+    return true;
   }
 
   async function leave(process) {
@@ -58,10 +66,11 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
         </div>
         <Camera side={front ? "back" : "front"} continuous onCapture={capture}
           onBusyChange={setCaptureBusy} disabled={saving || !!back}
-          batchStatus={<div className="capture-progress">
+          batchStatus={(handsFree) => <div className="capture-progress">
             <span role="status">
               <strong>{savedCount} in batch</strong>
-              {saving ? "Saving pair…" : error ? "Save failed. Retry below." : front ? "Flip for the back" : queue.length ? "Ready for the next front" : "Start with the front"}
+              {saving ? "Saving pair…" : error ? "Save failed. Retry below." : handsFree ? null : front ? "Flip for the back" : queue.length ? "Ready for the next front" : "Start with the front"}
+              {lastLocation && <small>Last saved to {lastLocation}</small>}
               {identificationSummary && <small>{identificationSummary}</small>}
             </span>
             <button className="btn btn-outline btn-sm" disabled={busy || (!queue.length && !front)}

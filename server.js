@@ -11,6 +11,7 @@ import { authCheck, enforceTrustedHostAndOrigin, requireProtectedConfigWrite, re
 import { getTrustedDevHosts, isAllowedDevOrigin } from "./src/server/networkTrust.js";
 import { normalizeAiKey } from "./src/server/runtimeConfig.js";
 import { identifyCard } from "./src/server/integrations/ai/cardVision.js";
+import { researchCard } from "./src/server/integrations/ai/cardResearch.js";
 
 config({ path: process.env.CARDVAULT_ENV_FILE || undefined });
 
@@ -162,6 +163,15 @@ app.post("/api/ai/key", requireSession, requireProtectedConfigWrite, (req, res) 
   }
 });
 
+// Expose only the two counts provided by OpenAI, including a billed no-match.
+function setUsageHeaders(res, usage) {
+  if (res.headersSent || !usage || ![usage.input_tokens, usage.output_tokens].every(
+    (count) => Number.isSafeInteger(count) && count >= 0)) return;
+  res.append("Access-Control-Expose-Headers", "X-CardVault-Input-Tokens, X-CardVault-Output-Tokens");
+  res.set("X-CardVault-Input-Tokens", String(usage.input_tokens));
+  res.set("X-CardVault-Output-Tokens", String(usage.output_tokens));
+}
+
 async function aiResponse(res, operation) {
   // A retake cancels the browser request. Stop waiting for the provider too.
   const controller = new AbortController();
@@ -180,11 +190,17 @@ async function aiResponse(res, operation) {
   }
 }
 
-// Both AI routes share the same per-IP budget. Identification accepts only
+// All AI routes share the same per-IP budget. Identification accepts only
 // card photos. The server owns the provider request and the output schema.
 app.post("/api/ai/identify", requireSession, aiLimiter, (req, res) =>
   aiResponse(res, async (signal) => {
-    const { status, body } = await identifyCard(req.body, keys, signal);
+    const { status, body } = await identifyCard(req.body, keys, signal, (usage) => setUsageHeaders(res, usage));
+    res.status(status).json(body);
+  }));
+
+app.post("/api/ai/research", requireSession, aiLimiter, (req, res) =>
+  aiResponse(res, async (signal) => {
+    const { status, body } = await researchCard(req.body, keys.openai, signal, (usage) => setUsageHeaders(res, usage));
     res.status(status).json(body);
   }));
 
