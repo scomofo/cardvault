@@ -34,8 +34,9 @@ export async function startReader() {
     }, fail);
   });
   return {
-    read: async (canvas) => {
-      const { data } = await worker.recognize(canvas, { tessedit_pageseg_mode: PSM.SPARSE_TEXT, user_defined_dpi: "300" });
+    read: async (canvas, singleLine) => {
+      const mode = singleLine ? PSM.SINGLE_LINE : PSM.SPARSE_TEXT;
+      const { data } = await worker.recognize(canvas, { tessedit_pageseg_mode: mode, user_defined_dpi: "300" });
       return data.text.trim();
     },
     terminate: () => worker.terminate(),

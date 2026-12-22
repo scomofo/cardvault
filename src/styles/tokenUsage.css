@@ -1,0 +1,6 @@
+.token-usage { margin-top: 8px; font-size: .81rem; color: var(--tx2); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.token-usage summary { padding: 5px 0; cursor: pointer; }
+.token-usage .token-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--brd); }
+.token-usage strong { color: var(--tx); }
+.token-usage p { margin: 4px 0; }
+.token-usage [role=alert] { color: var(--red); }

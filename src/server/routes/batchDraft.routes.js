@@ -61,13 +61,14 @@ export function createReviewedBatchDraft(body) {
     if (!storedItem) {
       for (const field of ["sport", "team", "manufacturer"]) string(item[field] ?? "", field, 500);
       string(item.notes ?? "", "Notes", 10000);
+      const hash = typeof item.frontImgPhash === "string" && /^[a-f0-9]{16}$/i.test(item.frontImgPhash) ? item.frontImgPhash : null;
       run(`INSERT INTO user_items
         (id, name, card_set, card_number, year, parallel, rarity, type, condition, storage_location,
-         sport, team, manufacturer, notes, front_img_id, back_img_id, cost_basis, price_estimate, price_history, status, listing_status, sale_status, listed_on)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'inventory','draft','available','[]')`,
+         sport, team, manufacturer, notes, front_img_id, back_img_id, front_img_phash, cost_basis, price_estimate, price_history, status, listing_status, sale_status, listed_on)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'inventory','draft','available','[]')`,
       [item.id, item.name, item.set || "", item.number || "", item.year || "", item.parallel || "", item.rarity || "", item.type || "sports", item.condition, item.storageLocation || "",
         item.sport || "", item.team || "", item.manufacturer || "", item.notes || "",
-        item.frontImgId, item.backImgId, cost, JSON.stringify(item.priceEstimate || {}), JSON.stringify(item.priceHistory || [])]);
+        item.frontImgId, item.backImgId, hash, cost, JSON.stringify(item.priceEstimate || {}), JSON.stringify(item.priceHistory || [])]);
     }
     run(`INSERT INTO listings
       (id, card_id, card_name, card_set, card_number, platform, format, listing_title, listing_description,

@@ -43,8 +43,17 @@ test("AI suggestions retain sources but cannot overwrite corrections or confirm 
   const result = applyDraftIdentification(entry, { name: "Wrong player", parallel: "Base", confidence: "high", priceEstimate: { mid: 500 }, results: [{ title: "Reference", price: 500 }] });
   assert.equal(result.card.name, "Player"); assert.equal(result.card.parallel, "Gold /25");
   assert.equal(result.price, "20"); assert.equal(result.identityConfirmed, false);
-  assert.equal(result.card.priceEstimate.evidence, "ai_estimate_unverified");
-  assert.equal(result.card.priceEstimate.results.length, 1);
+  assert.equal(result.card.priceEstimate, undefined);
+  assert.equal(result.priceConflict.results.length, 1);
+  assert.match(result.error, /conflicts/);
+});
+test("price results cannot bypass a captured set lock on a blank card", () => {
+  const entry = { ...newDraftEntry({ id: "locked" }), setLock: { set: "Premier", year: "2024" } };
+  const result = applyDraftIdentification(entry, { name: "Player", year: "2023", set: "Other", priceEstimate: { mid: 300 } });
+  assert.equal(result.card.name, "");
+  assert.equal(result.card.priceEstimate, undefined);
+  assert.equal(result.price, "");
+  assert.match(result.error, /conflicts/);
 });
 test("inventory candidates exclude sold, listed, drafted and already selected cards", () => {
   assert.equal(inventoryBlockedReason({ id: "a", status: "inventory" }, []), null);

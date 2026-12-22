@@ -1,0 +1,32 @@
+.pick-list { border: 1px solid var(--brd2); border-radius: var(--radius); padding: 0 14px; margin: 12px 0; }
+.pick-list summary { cursor: pointer; padding: 14px 0; }
+.pick-list summary span { color: var(--tx2); margin-left: 8px; font-size: .875rem; }
+.pick-list p, .seller-home .pick-list p { font-size: .875rem; line-height: 1.5; margin: 4px 0 12px; }
+.pick-list .pick-missing { color: var(--orange); }
+.pick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.pick-actions strong { margin-right: auto; font-size: .875rem; }
+.pick-actions button { min-height: 44px; }
+.pick-lines { list-style: none; padding: 0; margin: 0; }
+.pick-line { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.3fr); align-items: center; column-gap: 12px; row-gap: 3px; padding: 14px 0; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.45; border-top: 1px solid var(--brd2); }
+.pick-list .pick-line { cursor: pointer; }
+.pick-line input { width: 20px; height: 20px; accent-color: var(--acc); }
+.pick-line:has(input:checked) { background: var(--grn-bg); }
+.pick-location { color: var(--acc2); }
+.pick-card { display: grid; }
+.pick-card span, .pick-order { color: var(--tx2); }
+.pick-print { display: none; }
+@media screen and (max-width: 700px) {
+  .pick-line { grid-template-columns: 22px minmax(0, 1fr); }
+  .pick-card, .pick-order { grid-column: 2; }
+}
+@media print {
+  html:has(.pick-print), body:has(> .pick-print) { height: auto !important; overflow: visible !important; background: white !important; margin: 0 !important; padding: 0 !important; }
+  body:has(> .pick-print) > :not(.pick-print) { display: none !important; }
+  .pick-print { display: block; color: black; font: 11pt/1.35 system-ui, sans-serif; }
+  .pick-print * { color: black; }
+  .pick-print h1 { margin: 0; font-size: 18pt; }
+  .pick-print p { margin: 6pt 0 12pt; }
+  .pick-print li { break-inside: avoid; }
+  .pick-print .pick-line { font-size: 10pt; border-top: 1px solid #bbb; padding: 7pt 0; }
+  .pick-box { display: inline-block; width: 13pt; height: 13pt; line-height: 12pt; text-align: center; border: 1px solid black; }
+}

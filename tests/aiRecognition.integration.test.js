@@ -16,7 +16,7 @@ const candidate = {
   evidence: "Back shows #001.", uncertainties: ["Finish obscured"], variantStatus: "unclear",
 };
 function openAiReply(result) {
-  return { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] };
+  return { status: "completed", usage: { input_tokens: 1234, output_tokens: 156 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(result) }] }] };
 }
 
 test("the local identification routes require a session, isolate credentials and share a request budget", async (t) => {
@@ -83,7 +83,10 @@ test("the local identification routes require a session, isolate credentials and
     assert.equal((await request("ai/identify", { ...input, ...extras })).status, 400);
   }
   assert.equal(calls.length, 0);
-  assert.deepEqual(await (await request("ai/identify", input)).json(), candidate);
+  const identified = await request("ai/identify", input);
+  assert.equal(identified.headers.get("X-CardVault-Input-Tokens"), "1234");
+  assert.equal(identified.headers.get("X-CardVault-Output-Tokens"), "156");
+  assert.deepEqual(await identified.json(), candidate);
   assert.deepEqual(await (await request("ai/identify", { front, back })).json(), candidate);
   assert.equal(calls.length, 2);
   const [openai, anthropic] = calls;

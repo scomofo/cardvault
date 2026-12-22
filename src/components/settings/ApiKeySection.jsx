@@ -29,7 +29,7 @@ function KeyField({ provider, status, onSaved }) {
       <label className="text-sm fw-700" htmlFor={provider + "-key"}>{name} API key</label>
       {status?.configured && <span className="badge badge-grn"><IconCheck size={10} /> Saved {status.masked}</span>}
     </div>
-    <p>{provider === "openai" ? "Identify cards in Scan and Batch using both photos." : "Identify cards and optionally look up prices or estimate grades."}</p>
+    <p>{provider === "openai" ? "Identify cards from photos. Batch also offers paid, text-only searches for completed sales after you approve them." : "Identify cards and optionally look up prices or estimate grades."}</p>
     <div className="flex gap-8 mt-8">
       <div className="flex-1" style={{ position: "relative" }}>
         <input id={provider + "-key"} className="inp" type={show ? "text" : "password"}
@@ -69,7 +69,7 @@ export default function ApiKeySection({ onStatusChange }) {
   }
   return <section className="card mb-12" aria-label="AI providers">
     <div className="flex items-center gap-8 mb-8"><IconZap size={16} /><h2 className="lbl" style={{ margin: 0 }}>Card identification</h2></div>
-    <p className="text-xs text-dim mb-12">Keys are saved on the CardVault server. API charges may apply. Turn on automatic identification in Scan or Batch.</p>
+    <p className="text-xs text-dim mb-12">Keys are saved on the CardVault server. Local OCR and checklist matches use no API credits. Cloud requests can incur charges. Turn on automatic identification in Scan or Batch.</p>
     {["openai", "anthropic"].map((provider) => <KeyField key={provider} provider={provider} status={status[provider]} onSaved={saved} />)}
     {(status.openai?.configured || status.anthropic?.configured) && <div className="api-choice">
       <label className="text-xs fw-700">Photo identification provider

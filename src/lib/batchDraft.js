@@ -70,7 +70,8 @@ export function applyDraftIdentification(entry, result) {
   if (entry.stage === "saved" || entry.source === "inventory") return entry;
   if (!result?.name) return { ...entry, error: "Could not identify this card. Retry or enter its details.", stage: "review" };
   const merged = applyPriceSearchIdentity(entry, result);
-  return { ...merged, card: { ...merged.card, priceEstimate: { ...result.priceEstimate, evidence: "ai_estimate_unverified", results: result.results || [] }, priceHistory: result.priceHistory || [] },
+  if (merged.priceConflict && merged.priceConflict !== entry.priceConflict) return merged;
+  return { ...merged, priceConflict: null, card: { ...merged.card, priceEstimate: { ...result.priceEstimate, evidence: "ai_estimate_unverified", results: result.results || [] }, priceHistory: result.priceHistory || [] },
     confidenceLabel: entry.identification?.confidence || result.confidenceLabel || result.confidence || "low", stage: "review", error: null };
 }
 export function buildDraftPayload(entry, batchId) {

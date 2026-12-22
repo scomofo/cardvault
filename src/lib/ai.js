@@ -4,6 +4,7 @@ import { apiPath } from "./apiBase.js";
 import { getAuthToken } from "./api.js";
 import { normalizeIdentity } from "./aiIdentity.js";
 import { identifyOnce } from "./identifyOnce.js";
+import { recordTokenUsage } from "./tokenUsage.js";
 
 const MODEL = "claude-sonnet-4-6";
 
@@ -51,12 +52,18 @@ async function postAi(path, payload, signal) {
   const response = await fetch(apiPath(path), {
     method: "POST", signal, headers, body: JSON.stringify(payload),
   });
+  if (path === "/ai/identify" && payload.provider === "openai") recordTokenUsage("identify", response.headers);
+  if (path === "/ai/research") recordTokenUsage("research", response.headers);
   if (!response.ok) throw new AiError(response.status);
   try {
     return await response.json();
   } catch {
     throw new AiError(502);
   }
+}
+
+export function researchCard(card, signal) {
+  return withDeadline((deadline) => postAi("/ai/research", { card }, deadline), signal, 65_000);
 }
 
 async function sendRequest({ images = [], prompt, ...params }, signal) {

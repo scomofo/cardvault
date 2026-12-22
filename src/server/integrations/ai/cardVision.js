@@ -72,7 +72,7 @@ function failure(status) {
   return { status, body: { error: "Card identification failed" } };
 }
 
-export async function identifyCard(input, keys, signal) {
+export async function identifyCard(input, keys, signal, onUsage) {
   const { provider = "anthropic", front, back } = input || {};
   if (!["anthropic", "openai"].includes(provider) ||
       Object.keys(input || {}).some((key) => !["provider", "front", "back"].includes(key))) return failure(400);
@@ -97,7 +97,9 @@ export async function identifyCard(input, keys, signal) {
     return failure(response.status);
   }
   try {
-    const result = parseResult(provider, await response.json());
+    const data = await response.json();
+    if (provider === "openai" && data?.usage) onUsage?.(data.usage);
+    const result = parseResult(provider, data);
     if (!result || typeof result !== "object" || Array.isArray(result) || result.error) return failure(502);
     const identity = normalizeIdentity(result);
     return identity ? { status: 200, body: identity } : failure(422);

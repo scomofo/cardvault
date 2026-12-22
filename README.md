@@ -111,11 +111,27 @@ Player,Set,Year,Card Number,Type
 Example Player,Example Series,2024,007,sports
 ```
 
-The local English OCR worker loads only when there are reference cards. A match needs one unambiguous printed collector code, full name, set and year or season. The worker can miss stylized text, glare, unlabeled numeric codes and backs with several years of statistics. Review every parallel and finish separately. Checklists are searchable on the device that imported them. They stay outside your collection, marketplace listings, sales totals and JSON backups. Keep the original files to import on a second computer. Replacing a file with the same name updates its index.
+Without a set lock, the local English OCR worker loads when there are reference cards. A match needs one unambiguous printed collector code, full name, set and year or season. The worker can miss stylized text, glare, unlabeled numeric codes and backs with several years of statistics. Review every parallel and finish separately. Checklists are searchable on the device that imported them. They stay outside your collection, marketplace listings, sales totals and JSON backups. Keep the original files to import on a second computer. Replacing a file with the same name updates its index.
 
 For optional cloud identification, add an **OpenAI API key** or **Anthropic API key** under **Settings → Card identification**. Keys entered in Settings are stored in the server's SQLite database. Protect the database and its copies. A configured environment key takes precedence at startup. The status display shows only a masked suffix. Saving a key does not test billing or make a model request.
 
-In cloud mode, CardVault first checks up to 500 recent results for identical photos from the selected provider on this device. It then checks local references, including reviewed cards in the current batch. A miss can send one request with reduced copies of the front (640 px long edge) and back (960 px) to the chosen provider. The cloud request has a 400-token output limit, no web search and no automatic paid retries. **ID Only** also accepts a single front photo on demand. Price searches and grading are separate Anthropic features. Keep the batch open while it processes. Leaving the view cancels pending work without replaying it at startup. Already sent requests can still incur charges.
+CardVault checks local references and up to 500 recent results for identical photos from the selected provider on this device. A lock always checks the back first. A cloud miss can send one request with reduced copies of the front (640 px long edge) and back (960 px) to the chosen provider. The request has a 400-token output limit, no web search and no automatic paid retries. **ID Only** accepts a single front photo on demand. Keep the batch open while it processes. Leaving the view cancels pending identification without replaying it at startup. Already sent requests can still incur charges.
+
+### Work through a box
+
+1. Open **Batch → Set lock**, pick the checklist or enter the set and year. On a sample back, draw around just the printed number. The device remembers this area by set and year. Keep orientation and framing consistent. Each photo pair keeps the lock it started with. **Retry with current set settings** applies a correction to a failed read. The number and printed name must agree with one reference. Check every finish yourself.
+2. In **Automatic storage locations**, enter a prefix such as `Box A-` and a starting number. New photos get the next free location, such as `Box A-001`. Each browser keeps its own counter. Use separate prefixes across computers to avoid collisions.
+3. Choose **Photograph cards → Start hands-free** with a fixed camera and an empty, plain mat. Leave a contrasting margin around the card. Wait for the flip prompt, show the back, then remove the card after the save. If glare or similar artwork confuses detection, use the manual shutter. Review photos before listing.
+4. **Exceptions** brings uncertain identities, missing photos, similar copies, special editions, failed actions and potentially valuable cards together. **Check base cards together** lets you inspect and confirm straightforward matches individually in a grid. Condition remains a separate inspection.
+5. Enter postage, packaging, buyer shipping and asking prices. The adjustable C$5 target is the amount you aim to keep on a single after those costs and marketplace fees. It is a sorting preference. The separate C$50 value threshold flags cards for closer review. A card's own minimum proceeds can block its draft.
+6. **Selling plan** suggests player, team or bulk groups for low returns. Comparable base copies can share a quantity suggestion after separate review. Hold a group to keep the cards out of individual drafts. You can export each group's CSV or release it. Grouping preserves each copy and its photos. Combined listings require separate creation.
+7. After a sale, use the **Picking list** on Home or in Sales to pull paid, unshipped cards by location. The printed list keeps order references. Checking a row never marks an order shipped.
+
+### Control OpenAI usage
+
+Local OCR, checklist matches, reused photos and prior-sale comparisons cost zero API tokens. Expand **OpenAI** in Scan or Batch to see reported input, output and average tokens per request since reset. The totals cover only responses received by this browser with valid usage counts. Other devices, missing responses, Anthropic and web search fees are outside these totals.
+
+For an optional check, confirm the version and inspected condition. Open **Price research** in Batch to review the selected cards. Flag an ordinary card from its details or choose a high-value or unusual unpriced copy without a previous matching sale. Matching versions in the same condition share research. **Preview paid searches** shows how many requests will be sent, including selected cards under other filters. The limit defaults to five per approval and can be set from one to ten. Each approved request uses text fields only, allows one web search and caps output at 500 tokens. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing) for search and token charges. Research never fills an asking price. Inspect the linked sources before relying on a reported sale. You can also open sold listings on eBay Canada manually. The separate Anthropic photo pricing and grading actions have their own charges.
 
 ### Optional separate iPhone browser session
 
@@ -161,6 +177,7 @@ mkcert -key-file certs/cardvault-key.pem -cert-file certs/cardvault-cert.pem loc
 | `GET /api/ai/status` | Masked provider status |
 | `POST /api/ai/key` | Save an OpenAI or Anthropic key under protected configuration |
 | `POST /api/ai/identify` | Identify a front and optional back with the selected provider |
+| `POST /api/ai/research` | Check completed sales using approved text fields and one OpenAI web search |
 | `POST /api/ai` | Anthropic pricing and grading proxy |
 
 ### All Features

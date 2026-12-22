@@ -69,7 +69,7 @@ export function createIdentificationQueue({ store, readImage, identify, now = Da
       const [front, back] = await Promise.all([readImage(job.front), job.back && readImage(job.back)]);
       if (!front || (job.back && !back)) throw new Error("Photo unavailable. Add it again or enter details manually.");
       if (!current(job, true)) return;
-      result = await identify(front, back || null, { signal: job.controller.signal, provider: job.provider, beforeRequest });
+      result = await identify(front, back || null, { signal: job.controller.signal, provider: job.provider, setLock: job.setLock, beforeRequest });
       if (!result?.name) throw new Error("No match. Check the photos or enter the card manually.");
     } catch (error) {
       if (!current(job) || error.name === "AbortError") return;
@@ -86,7 +86,7 @@ export function createIdentificationQueue({ store, readImage, identify, now = Da
         if (row.id !== job.id) return row;
         if (failure) return { ...row, identification: { status: "failed", reasons: [failure] } };
         const next = applyIdentification(row, result);
-        return { ...next, identification: { ...next.identification, provider: result.local ? "local" : job.provider, checklist: result.checklist, reused: !!result.reused } };
+        return { ...next, identification: { ...next.identification, provider: result.local ? "local" : job.provider, locked: !!result.locked, checklist: result.checklist, reused: !!result.reused } };
       }),
     }));
     if (current(job)) latest = job.id;
@@ -120,7 +120,7 @@ export function createIdentificationQueue({ store, readImage, identify, now = Da
       for (const row of entries) {
         if (!canIdentify(row) || jobs.has(row.id)) continue;
         if (automatic && (!needsIdentification(row) || !row.backImgId)) continue;
-        jobs.set(row.id, { id: row.id, session: session.id, provider, automatic, front: row.frontImgId,
+        jobs.set(row.id, { id: row.id, session: session.id, setLock: row.setLock ?? null, provider, automatic, front: row.frontImgId,
           back: row.backImgId, controller: new AbortController(), running: false });
       }
       pump();

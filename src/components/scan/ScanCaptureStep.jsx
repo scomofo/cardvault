@@ -1,5 +1,7 @@
 import { useState } from "react";
 import Camera from "../Camera";
+import TokenUsage from "../TokenUsage";
+import SetLock from "../SetLock";
 import AutoIdentify from "../AutoIdentify";
 import CaptureStationSetup from "./CaptureStationSetup";
 import {
@@ -81,7 +83,9 @@ export default function ScanCaptureStep({
         <h2 style={{ fontSize: 18, fontWeight: 800, marginBottom: 12 }}>
           Photograph Card
         </h2>
+        <SetLock />
         <AutoIdentify onNavigate={onNavigate} />
+        <TokenUsage />
         <Camera side={captureSide || "back"} continuous
           disabled={!captureSide || visualSearching || recognizing || cvAnalyzing}
           onCapture={captureSide === "front" ? onFrontCapture : onBackCapture}

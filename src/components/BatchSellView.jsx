@@ -2,6 +2,10 @@ import { useState } from "react";
 import { useBatchDraft } from "../hooks/useBatchDraft";
 import { CONDITIONS } from "../lib/constants";
 import { conditionLabel } from "../lib/batchDraft";
+import TokenUsage from "./TokenUsage";
+import StackPlanPanel from "./batch/StackPlanPanel";
+import SetLock from "./SetLock";
+import StorageSequencePanel from "./batch/StorageSequencePanel";
 import AutoIdentify from "./AutoIdentify";
 import { needsIdentification } from "../lib/identificationQueue";
 import BatchPublishPanel from "./batch/BatchPublishPanel";
@@ -9,8 +13,9 @@ import BatchCaptureMode from "./BatchCaptureMode";
 import BatchDraftRow from "./batch/BatchDraftRow";
 import BatchInventoryPicker from "./batch/BatchInventoryPicker";
 import "../styles/batchSell.css";
+import "../styles/stackPlan.css";
 
-const FILTERS = [["all", "All"], ["review", "Needs review"], ["match", "Check matches"], ["ready", "Ready"], ["lot", "Lot / low return"], ["saved", "Saved drafts"]];
+const FILTERS = [["all", "All"], ["exceptions", "Exceptions"], ["copies", "Possible copies"], ["pricing", "Pricing"], ["review", "Needs review"], ["match", "Check matches"], ["ready", "Ready"], ["lot", "Lot / low return"], ["saved", "Saved drafts"]];
 export default function BatchSellView({ onNavigate, startCapture = false }) {
   const actions = useBatchDraft();
   const [capture, setCapture] = useState(startCapture), [paired, setPaired] = useState(false), [filter, setFilter] = useState("all");
@@ -20,9 +25,17 @@ export default function BatchSellView({ onNavigate, startCapture = false }) {
   const { entries, defaults, presets } = actions.session;
   const disabled = Boolean(actions.busy || actions.error);
   const { recognition } = actions;
-  const inFilter = (entry, key) => key === "all" || (key === "match"
-    ? !entry.identityConfirmed && entry.stage !== "saved" && ["review", "failed"].includes(entry.identification?.status)
-    : actions.readiness(entry).bucket === key);
+  const inFilter = (entry, key) => {
+    if (key === "all") return true;
+    const info = actions.plan.byId.get(entry.id);
+    if (key === "exceptions") return !!info?.reasons.length;
+    if (key === "copies") return !!info?.copyCount;
+    if (key === "pricing") return info && (info.eligible || info.research || info.ownSale || info.route === "unpriced");
+    if (key === "match") return !entry.identityConfirmed && info && ["review", "failed"].includes(entry.identification?.status);
+    if (key === "lot" && info && (info.route === "held" || ["team", "player", "bulk"].includes(info.route))) return true;
+    return actions.readiness(entry).bucket === key;
+  };
+  const visible = entries.filter((entry) => inFilter(entry, filter));
   const counts = Object.fromEntries(FILTERS.map(([key]) => [key, entries.filter((entry) => inFilter(entry, key)).length]));
   const latest = entries.find((entry) => entry.id === recognition.latest);
   const report = [
@@ -34,7 +47,6 @@ export default function BatchSellView({ onNavigate, startCapture = false }) {
   const unfinished = entries.filter((entry) => entry.stage !== "saved");
   const selectedPhotos = unfinished.filter((entry) => entry.selected && entry.source === "photo").length;
   const identifyCount = unfinished.filter((row) => row.selected && needsIdentification(row) && (actions.auto.provider !== "local" || row.backImgId) && !recognition.jobs[row.id]).length;
-  const priceCount = unfinished.filter((row) => row.selected && row.source === "photo" && row.frontImgId && !row.price && !row.priceEdited && !row.card.priceEstimate?.mid).length;
   const importFiles = (files) => { if (files.length) actions.importPhotos([...files], paired); };
 
   return <section className="batch-sell fade" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!disabled) importFiles(event.dataTransfer.files); }}>
@@ -42,7 +54,12 @@ export default function BatchSellView({ onNavigate, startCapture = false }) {
     <p className="batch-status" role="status">{actions.identifyProgress ? `Identifying ${actions.identifyProgress.done} of ${actions.identifyProgress.total}…` : (actions.busy || (actions.saving ? "Saving your changes…" : "Batch saved on this browser and device"))}</p>
     {actions.error && <div className="card batch-error" role="alert">{actions.error}<button className="btn btn-outline" onClick={actions.reload}>Reload saved batch</button></div>}
     {!actions.data.useServer && <p className="batch-warning">Drafts stay on this device until server sync. Reconnect and check the latest inventory before live publication.</p>}
+    <div className="stack-settings">
+      <SetLock samples={entries.filter((row) => row.backImgId && row.source === "photo").slice(-10).reverse()} />
+      <StorageSequencePanel actions={actions} disabled={disabled} />
+    </div>
     <AutoIdentify onNavigate={onNavigate} />
+    {!capture && <TokenUsage />}
     {recognition.paused && <p className="batch-warning" role="alert">Identification paused. {recognition.paused} Use Identify selected to resume.</p>}
     {recognition.pending > 0 && <div className="batch-toolbar mb-12">
       <span className="batch-help" role="status">{report}. Keep Batch open until finished.</span>
@@ -61,18 +78,19 @@ export default function BatchSellView({ onNavigate, startCapture = false }) {
         <div className="batch-toolbar"><button className="btn btn-outline" onClick={actions.applyDefaults} disabled={!unfinished.some((entry) => entry.selected)}>Apply defaults to selected</button><label>Saved preset<select className="inp" value="" onChange={(event) => { const preset = presets.find((item) => item.name === event.target.value); if (preset) actions.changeDefaults(preset.defaults); }}><option value="">Load a preset</option>{presets.map((preset) => <option key={preset.name}>{preset.name}</option>)}</select></label><label>Preset name<input className="inp" value={presetName} maxLength={80} onChange={(event) => setPresetName(event.target.value)} /></label><button className="btn btn-ghost" disabled={!presetName.trim()} onClick={() => actions.savePreset(presetName)}>Save preset</button></div>
       </fieldset>
     </details>
+    {unfinished.length > 0 && <StackPlanPanel actions={actions} disabled={disabled} />}
     <div className="batch-filters" aria-label="Filter selling queue">{FILTERS.map(([key, label]) => <button key={key} className={`chip ${filter === key ? "active" : ""}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} <strong>{counts[key]}</strong></button>)}</div>
     {unfinished.length > 0 && <div className="card batch-toolbar">
       <label className="batch-check"><input type="checkbox" disabled={disabled} checked={unfinished.every((entry) => entry.selected)} onChange={(event) => actions.selectAll(event.target.checked)} />Select all unfinished</label>
       <button className="btn btn-outline" disabled={disabled || !actions.auto.available || !identifyCount} onClick={() => actions.identifyOnly()}>Identify selected ({identifyCount})</button>
-      {actions.auto.anthropicAvailable && <button className="btn btn-outline" disabled={disabled || !!recognition.pending || !priceCount} onClick={() => actions.identify()}>Identify &amp; price with Anthropic ({priceCount})</button>}
+      {filter !== "all" && filter !== "saved" && <button className="btn btn-ghost" disabled={disabled || !visible.length} onClick={() => actions.selectOnly(new Set(visible.map((entry) => entry.id)))}>Select only visible ({visible.length})</button>}
       <label>Inspected photo-card condition<select className="inp" value={condition} disabled={disabled} onChange={(event) => setCondition(event.target.value)}><option value="">Choose condition</option>{CONDITIONS.map((item) => <option key={item.v} value={item.v}>{conditionLabel(item.v)}</option>)}</select></label>
       <button className="btn btn-outline" disabled={disabled || !condition || !selectedPhotos} onClick={() => actions.inspectSelected(condition)}>Apply inspected condition ({selectedPhotos})</button>
     </div>}
     {!entries.length && <div className="card batch-empty"><h2>Your next sale starts here</h2><p>Photograph a stack or choose cards you already own. Your photos, edits and unfinished reviews stay together.</p></div>}
-    {entries.filter((entry) => inFilter(entry, filter)).map((entry) => <BatchDraftRow key={entry.id} entry={entry} actions={actions} disabled={disabled} onNavigate={onNavigate} />)}
+    {visible.map((entry) => <BatchDraftRow key={entry.id} entry={entry} actions={actions} disabled={disabled} onNavigate={onNavigate} />)}
     <BatchPublishPanel listings={actions.data.listings} useServer={actions.data.useServer} onNavigate={onNavigate} />
-    {entries.length > 0 && <footer className="card batch-save-bar"><div><strong>{readyCount} selected ready for drafts</strong><p className="batch-help">{counts.review} need review · {counts.lot} held for lots / low return · {counts.saved} saved</p><p className="batch-help">Estimated proceeds use {(actions.feeRate * 100).toFixed(2)}% fees on price + buyer shipping, less postage and packaging. Not profit; acquisition cost and other charges are excluded.</p></div><div className="batch-toolbar"><button className="btn btn-primary" disabled={disabled || actions.saving || !readyCount} onClick={actions.saveSelected}>Save {readyCount} reviewed drafts</button>{counts.saved > 0 && <button className="btn btn-ghost" disabled={disabled} onClick={actions.clearFinished}>Clear finished from queue</button>}</div></footer>}
+    {entries.length > 0 && <footer className="card batch-save-bar"><div><strong>{readyCount} selected ready for drafts</strong><p className="batch-help">{counts.review} need review · {counts.lot} grouped or low return · {counts.saved} saved</p><p className="batch-help">Estimated proceeds use {(actions.feeRate * 100).toFixed(2)}% fees on price + buyer shipping, less postage and packaging. Not profit; acquisition cost and other charges are excluded.</p></div><div className="batch-toolbar"><button className="btn btn-primary" disabled={disabled || actions.saving || !readyCount} onClick={actions.saveSelected}>Save {readyCount} reviewed drafts</button>{counts.saved > 0 && <button className="btn btn-ghost" disabled={disabled} onClick={actions.clearFinished}>Clear finished from queue</button>}</div></footer>}
     </>}
   </section>;
 }
