@@ -10,12 +10,14 @@ test("server app endpoints: AI proxy, CV proxy, and decision routes", async (t) 
   const previousEnv = {
     CARDVAULT_DB_PATH: process.env.CARDVAULT_DB_PATH,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     CV_SERVICE_URL: process.env.CV_SERVICE_URL,
     PROXY_TOKEN: process.env.PROXY_TOKEN,
   };
 
   process.env.CARDVAULT_DB_PATH = dbPath;
-  delete process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = "";
+  process.env.OPENAI_API_KEY = "";
   delete process.env.CV_SERVICE_URL;
   delete process.env.PROXY_TOKEN;
 
@@ -51,7 +53,7 @@ test("server app endpoints: AI proxy, CV proxy, and decision routes", async (t) 
   try {
     await t.test("AI endpoints validate input before and after a key exists", async () => {
       const initial = await request("/api/ai/status");
-      assert.deepEqual(initial.payload, { configured: false, masked: null });
+      assert.deepEqual(initial.payload, { configured: false, masked: null, anthropic: { configured: false, masked: null }, openai: { configured: false, masked: null } });
 
       const badModel = await request("/api/ai", {
         method: "POST",

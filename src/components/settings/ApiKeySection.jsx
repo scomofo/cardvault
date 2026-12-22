@@ -2,78 +2,82 @@ import { useState, useEffect } from "react";
 import { useToast } from "../Toast";
 import { settingsAPI } from "../../lib/api";
 import { IconZap, IconCheck, IconEye } from "../Icons";
+import { identificationPreference, providerNames, savePreference } from "../../hooks/useAutoIdentify";
 
-export default
-function ApiKeySection({ onStatusChange }) {
+function KeyField({ provider, status, onSaved }) {
   const toast = useToast();
-  const [keyInput, setKeyInput] = useState("");
-  const [status, setStatus] = useState({ configured: false, masked: null });
-  const [showKey, setShowKey] = useState(false);
+  const name = providerNames[provider];
+  const [key, setKey] = useState("");
+  const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    settingsAPI.aiStatus().then(setStatus).catch(() => {});
-  }, []);
-
-  const saveKey = async () => {
-    if (!keyInput.trim()) return;
+  async function save(event) {
+    event.preventDefault();
+    if (saving || !key.trim()) return;
     setSaving(true);
     try {
-      const data = await settingsAPI.saveAiKey(keyInput.trim());
-      setStatus(data);
-      setKeyInput("");
-      toast.success("API key saved");
-      onStatusChange?.(data);
+      const result = await settingsAPI.saveAiKey(key.trim(), provider);
+      setKey("");
+      setShow(false);
+      toast.success(name + " API key saved");
+      onSaved(provider, result[provider] || result);
     } catch (error) {
       toast.error(error.message || "Failed to save key");
-    }
-    setSaving(false);
-  };
-
-  return (
-    <div className="card mb-12" style={{ borderColor: status.configured ? "var(--grn-brd)" : "var(--acc-brd)" }}>
-      <div className="flex items-center gap-8 mb-8">
-        <IconZap size={16} style={{ color: status.configured ? "var(--grn)" : "var(--acc-solid)" }} />
-        <div className="lbl" style={{ margin: 0 }}>Anthropic API Key</div>
-        {status.configured && <span className="badge badge-grn"><IconCheck size={10} /> Connected</span>}
-      </div>
-
-      {status.configured && (
-        <div className="flex items-center gap-8 mb-8">
-          <code className="text-xs text-dim" style={{ background: "var(--s3)", padding: "4px 10px", borderRadius: 6 }}>
-            {status.masked}
-          </code>
-        </div>
-      )}
-
-      <div className="text-xxs text-dim mb-8">
-        Required for AI card recognition, pricing, and grade prediction.
-        Your key is stored server-side only and never sent to the browser.
-      </div>
-
-      <div className="flex gap-8">
-        <div className="flex-1" style={{ position: "relative" }}>
-          <input
-            className="inp"
-            type={showKey ? "text" : "password"}
-            placeholder={status.configured ? "Enter new key to replace..." : "sk-ant-..."}
-            value={keyInput}
-            onChange={(e) => setKeyInput(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && saveKey()}
-            autoComplete="off"
-          />
-          <button
-            className="btn-icon"
-            style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", color: "var(--dim)" }}
-            onClick={() => setShowKey(!showKey)}
-          >
-            <IconEye size={14} />
-          </button>
-        </div>
-        <button className="btn btn-primary btn-sm" onClick={saveKey} disabled={saving || !keyInput.trim()}>
-          {saving ? "..." : "Save"}
-        </button>
-      </div>
+    } finally { setSaving(false); }
+  }
+  return <form className="api-choice" onSubmit={save}>
+    <div className="flex items-center gap-8 flex-wrap">
+      <label className="text-sm fw-700" htmlFor={provider + "-key"}>{name} API key</label>
+      {status?.configured && <span className="badge badge-grn"><IconCheck size={10} /> Saved {status.masked}</span>}
     </div>
-  );
+    <p>{provider === "openai" ? "Identify cards in Scan and Batch using both photos." : "Identify cards and optionally look up prices or estimate grades."}</p>
+    <div className="flex gap-8 mt-8">
+      <div className="flex-1" style={{ position: "relative" }}>
+        <input id={provider + "-key"} className="inp" type={show ? "text" : "password"}
+          placeholder={status?.configured ? "Enter a replacement key" : provider === "openai" ? "sk-proj-…" : "sk-ant-…"}
+          value={key} onChange={(event) => setKey(event.target.value)} autoComplete="off"
+          spellCheck={false} autoCapitalize="none" disabled={saving} />
+        <button type="button" className="btn-icon" aria-label={(show ? "Hide " : "Show ") + name + " key"}
+          style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", color: "var(--dim)" }}
+          onClick={() => setShow(!show)}><IconEye size={14} /></button>
+      </div>
+      <button className="btn btn-primary btn-sm" type="submit" aria-label={"Save " + name + " key"} disabled={saving || !key.trim()}>{saving ? "Saving…" : "Save"}</button>
+    </div>
+  </form>;
+}
+
+export default function ApiKeySection({ onStatusChange }) {
+  const toast = useToast();
+  const [status, setStatus] = useState({});
+  const [preference, setPreference] = useState(() => identificationPreference());
+  useEffect(() => {
+    let current = true;
+    settingsAPI.aiStatus().then((result) => {
+      if (!current) return;
+      setStatus((saved) => ({ ...result, ...saved }));
+      setPreference(identificationPreference(result));
+    }).catch(() => { if (current) toast.error("Could not check API key status."); });
+    return () => { current = false; };
+  }, [toast]);
+  function select(provider) {
+    if (savePreference(provider)) setPreference({ provider, requested: false });
+    else toast.error("Could not save your provider. Check device storage.");
+  }
+  function saved(provider, result) {
+    setStatus((prior) => ({ ...prior, [provider]: result }));
+    if (!status[preference.provider]?.configured && !preference.requested) select(provider);
+    onStatusChange?.();
+  }
+  return <section className="card mb-12" aria-label="AI providers">
+    <div className="flex items-center gap-8 mb-8"><IconZap size={16} /><h2 className="lbl" style={{ margin: 0 }}>Card identification</h2></div>
+    <p className="text-xs text-dim mb-12">Keys are saved on the CardVault server. API charges may apply. Turn on automatic identification in Scan or Batch.</p>
+    {["openai", "anthropic"].map((provider) => <KeyField key={provider} provider={provider} status={status[provider]} onSaved={saved} />)}
+    {(status.openai?.configured || status.anthropic?.configured) && <div className="api-choice">
+      <label className="text-xs fw-700">Photo identification provider
+        <select className="inp mt-8" value={preference.provider} onChange={(event) => select(event.target.value)}>
+          {Object.entries(providerNames).map(([provider, name]) => <option key={provider} value={provider} disabled={provider !== "local" && !status[provider]?.configured}>{name}{provider !== "local" && !status[provider]?.configured ? " (needs key)" : ""}</option>)}
+        </select>
+      </label>
+      <p>Switching providers turns off automatic identification on this device until you opt in again.</p>
+    </div>}
+  </section>;
 }

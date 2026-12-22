@@ -7,12 +7,12 @@ test("copied example config supports first-launch API key setup", async (t) => {
   const { baseUrl } = await startTestServer(t, {
     dirPrefix: "cardvault-first-launch-",
     envFileSource: new URL("../.env.example", import.meta.url),
-    unsetEnv: ["ANTHROPIC_API_KEY", "PROXY_TOKEN"],
+    unsetEnv: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PROXY_TOKEN"],
   });
 
   const initialResponse = await fetch(`${baseUrl}/api/ai/status`);
   assert.equal(initialResponse.status, 200);
-  assert.deepEqual(await initialResponse.json(), { configured: false, masked: null });
+  assert.deepEqual(await initialResponse.json(), { configured: false, masked: null, anthropic: { configured: false, masked: null }, openai: { configured: false, masked: null } });
 
   const placeholderResponse = await fetch(`${baseUrl}/api/ai/key`, {
     method: "POST",

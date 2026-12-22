@@ -4,23 +4,28 @@ import Camera from "./Camera";
 import CaptureStationSetup from "./scan/CaptureStationSetup";
 import { IconCheck, Spinner } from "./Icons";
 
-export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel }) {
+export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel, identificationSummary, autoProvider }) {
   const busyRef = useRef(false);
+  const frontConsent = useRef(null);
   const [captureBusy, setCaptureBusy] = useState(false);
   const [error, setError] = useState("");
   const [front, setFront] = useState(null);
   const [back, setBack] = useState(null);
-  const [saving, setSaving] = useState(false);
+  // The store publishes the editable row before IndexedDB commits. Keep the
+  // shutter count and strip at the last saved pair until enqueue resolves.
+  const [savingFrom, setSavingFrom] = useState(null);
+  const saving = savingFrom !== null;
+  const savedCount = savingFrom ?? queue.length;
   const busy = saving || captureBusy;
 
   async function enqueue(backPhoto = back) {
     if (!front || busyRef.current) return false;
     busyRef.current = true;
-    setSaving(true);
+    setSavingFrom(queue.length);
     setBack(backPhoto);
     setError("");
     try {
-      const saved = await onAddToQueue({ front, back: backPhoto });
+      const saved = await onAddToQueue({ front, back: backPhoto, allowAuto: !!autoProvider && frontConsent.current === autoProvider });
       if (saved === false) throw new Error("The scan was not saved. Your photos are still here; retry before leaving.");
       setFront(null);
       setBack(null);
@@ -28,12 +33,12 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
     } catch (err) {
       setError(err.message || "Unable to save this scan. Retry before leaving.");
       return false;
-    } finally { busyRef.current = false; setSaving(false); }
+    } finally { busyRef.current = false; setSavingFrom(null); }
   }
 
   function capture(dataUrl) {
     if (busyRef.current) return;
-    if (!front) { setFront(dataUrl); setBack(null); setError(""); }
+    if (!front) { frontConsent.current = autoProvider; setFront(dataUrl); setBack(null); setError(""); }
     else return enqueue(dataUrl);
   }
 
@@ -49,14 +54,15 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
       <div className="card-hero mb-12">
         <div className="flex justify-between items-center mb-10">
           <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Batch capture</h2>
-          <span className="badge badge-acc">{queue.length} cards in batch</span>
+          <span className="badge badge-acc">{savedCount} cards in batch</span>
         </div>
         <Camera side={front ? "back" : "front"} continuous onCapture={capture}
           onBusyChange={setCaptureBusy} disabled={saving || !!back}
           batchStatus={<div className="capture-progress">
             <span role="status">
-              <strong>{queue.length} in batch</strong>
+              <strong>{savedCount} in batch</strong>
               {saving ? "Saving pair…" : error ? "Save failed. Retry below." : front ? "Flip for the back" : queue.length ? "Ready for the next front" : "Start with the front"}
+              {identificationSummary && <small>{identificationSummary}</small>}
             </span>
             <button className="btn btn-outline btn-sm" disabled={busy || (!queue.length && !front)}
               onClick={() => leave(true)}>Review batch</button>
@@ -79,10 +85,10 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
       </div>
       <CaptureStationSetup />
       <div className="flex gap-4 mb-12" style={{ overflowX: "auto" }}>
-        {queue.map((item, index) => <BatchPhoto key={item.id} inlineImage={item.front} imageId={item.frontImgId} alt={"Saved card " + (index + 1)} />)}
+        {queue.slice(0, savedCount).map((item, index) => <BatchPhoto key={item.id} inlineImage={item.front} imageId={item.frontImgId} alt={"Saved card " + (index + 1)} />)}
       </div>
       <div className="flex gap-8">
-        <button className="btn btn-primary btn-lg flex-1" disabled={busy || (!queue.length && !front)} onClick={() => leave(true)}><IconCheck size={14} /> Review {queue.length + (front ? 1 : 0)} {queue.length + (front ? 1 : 0) === 1 ? "card" : "cards"}</button>
+        <button className="btn btn-primary btn-lg flex-1" disabled={busy || (!queue.length && !front)} onClick={() => leave(true)}><IconCheck size={14} /> Review {savedCount + (front ? 1 : 0)} {savedCount + (front ? 1 : 0) === 1 ? "card" : "cards"}</button>
         <button className="btn btn-ghost btn-lg" disabled={busy} onClick={() => leave(false)}>Save and pause</button>
       </div>
     </section>

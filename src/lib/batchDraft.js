@@ -1,5 +1,6 @@
 import { CONDITIONS } from "./constants.js";
 import { estimateSellingProceeds } from "./sellingEstimate.js";
+import { applyPriceSearchIdentity } from "./cardIdentification.js";
 
 export const SELLING_DEFAULTS = {
   buyerShipping: "0", shippingCost: "", packagingCost: "0", minProceeds: "0", storageLocation: "",
@@ -17,8 +18,8 @@ export function newDraftEntry({ id, card = {}, source = "photo", defaults = SELL
   return {
     id, itemId: card.id || id, listingId: `draft_${id}`, source,
     card: { ...card, name: text(card.name), set: text(card.set || card.cardSet || card.card_set), year: text(card.year),
-      number: text(card.number || card.cardNumber || card.card_number), parallel: text(card.parallel),
-      condition: normalizeDraftCondition(card.condition), type: card.type || "sports" },
+      number: text(card.number) || text(card.cardNumber) || text(card.card_number), parallel: text(card.parallel),
+      condition: normalizeDraftCondition(card.condition), type: card.type || "" },
     frontImgId: card.frontImgId || card.front_img_id || null, backImgId: card.backImgId || card.back_img_id || null,
     price: text(card.priceEstimate?.mid ?? card.marketPrice ?? ""),
     buyerShipping: defaults.buyerShipping, shippingCost: defaults.shippingCost, packagingCost: defaults.packagingCost,
@@ -30,7 +31,8 @@ export function newDraftEntry({ id, card = {}, source = "photo", defaults = SELL
 }
 export function draftPreview(entry) {
   const card = entry.card;
-  const title = [card.year, card.name, card.set, card.number && `#${card.number}`, card.parallel].filter(Boolean).join(" ");
+  const number = text(card.number).replace(/^#\s*/, "");
+  const title = [card.year, card.name, card.set, number && `#${number}`, card.parallel].filter(Boolean).join(" ");
   const description = [
     title, `Condition: ${conditionLabel(card.condition)} (seller inspected).`,
     "Please inspect the front and back photos for this exact card.", card.notes,
@@ -65,20 +67,17 @@ export function inventoryBlockedReason(card, listings, entries = []) {
   return null;
 }
 export function applyDraftIdentification(entry, result) {
+  if (entry.stage === "saved" || entry.source === "inventory") return entry;
   if (!result?.name) return { ...entry, error: "Could not identify this card. Retry or enter its details.", stage: "review" };
-  const card = { ...entry.card };
-  for (const key of ["name", "set", "year", "number", "parallel", "rarity"]) {
-    if (!card[key]) card[key] = text(result[key]); // Never clobber manual corrections.
-  }
-  return { ...entry, card: { ...card, priceEstimate: { ...result.priceEstimate, evidence: "ai_estimate_unverified", results: result.results || [] }, priceHistory: result.priceHistory || [] },
-    price: entry.price || text(result.priceEstimate?.mid || ""),
-    confidenceLabel: result.confidenceLabel || result.confidence || "low", stage: "review", error: null };
+  const merged = applyPriceSearchIdentity(entry, result);
+  return { ...merged, card: { ...merged.card, priceEstimate: { ...result.priceEstimate, evidence: "ai_estimate_unverified", results: result.results || [] }, priceHistory: result.priceHistory || [] },
+    confidenceLabel: entry.identification?.confidence || result.confidenceLabel || result.confidence || "low", stage: "review", error: null };
 }
 export function buildDraftPayload(entry, batchId) {
   const preview = draftPreview(entry);
   return {
     source: entry.source, batchId, expectedItemUpdatedAt: entry.source === "inventory" ? entry.card.updatedAt || null : null,
-    item: { ...entry.card, id: entry.itemId, cardSet: entry.card.set, cardNumber: entry.card.number,
+    item: { ...entry.card, id: entry.itemId, type: entry.card.type || "sports", cardSet: entry.card.set, cardNumber: entry.card.number,
       frontImgId: entry.frontImgId, backImgId: entry.backImgId, storageLocation: entry.storageLocation,
       costBasis: Number(entry.card.costBasis) || 0, status: "inventory", listedOn: [],
       priceEstimate: { ...entry.card.priceEstimate, costBasisKnown: entry.card.costBasis != null && entry.card.costBasis !== "" },

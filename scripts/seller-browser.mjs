@@ -7,7 +7,7 @@ import { startTestServer } from "../tests/helpers/testServer.js";
 
 const photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNGcAAAAASUVORK5CYII=";
 const card = { name: "Traded Rookie", id: "one", frontImgId: "img_one_front", backImgId: "img_one_back" };
-const server = async (t) => (await startTestServer(t, { dirPrefix: "cardvault-browser-" })).baseUrl;
+const server = async (t) => (await startTestServer(t, { dirPrefix: "cardvault-browser-", env: { OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" } })).baseUrl;
 async function api(url, path, data) {
   const response = await fetch(url + "/api/" + path, data && {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
@@ -221,7 +221,7 @@ async function installCamera(page, name, platform) {
       function paint() {
         ctx.fillStyle = "#216055";
         ctx.fillRect(0, 0, 800, 600);
-        ctx.fillStyle = "white";
+        ctx.fillStyle = window.phoneTest.paper || "white";
         ctx.fillRect(250, 90, 300, 420);
       }
       paint();
@@ -267,8 +267,27 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
       return [img.naturalWidth, img.naturalHeight];
     }), [545, 727]);
     await button(/Capture back/).waitFor();
+    // Hold the first save acknowledgement, just as a busy device can. An
+    // optimistic batch count must not signal readiness for the next shot.
+    await page.evaluate(() => {
+      const proto = IDBTransaction.prototype;
+      const original = Object.getOwnPropertyDescriptor(proto, "oncomplete");
+      Object.defineProperty(proto, "oncomplete", {
+        ...original, set(handler) {
+          if (this.mode !== "readwrite" || !this.objectStoreNames.contains("batch_sessions")) {
+            return original.set.call(this, handler);
+          }
+          Object.defineProperty(proto, "oncomplete", original);
+          original.set.call(this, (event) => { window.phoneTest.finishSave = () => handler.call(this, event); });
+        },
+      });
+    });
     await page.keyboard.press("Space");
     const progress = page.locator(".capture-progress");
+    await page.waitForFunction(() => !!window.phoneTest.finishSave);
+    await progress.getByText(/Saving pair/).waitFor();
+    assert.equal(await progress.locator("strong").innerText(), "0 in batch");
+    await page.evaluate(() => window.phoneTest.finishSave());
     await progress.getByText("1 in batch").waitFor();
     await page.keyboard.press("Space");
     await progress.getByText(/Flip for the back/).waitFor();
@@ -288,3 +307,269 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
     await button(/Needs review 2/).waitFor();
   });
 }
+
+const rookie = {
+  name: "Olivia Lake", year: "2024", set: "Premier", number: "215", type: "sports",
+  confidence: "high", evidence: "Back #215 Base", variantStatus: "base", uncertainties: [],
+};
+
+test("Settings stores a masked OpenAI key on the server and provider changes withdraw automatic consent", async (t) => {
+  const { page, home, settings, tab, button, url } = await open(t);
+  const fake = "sk-proj-browser-test-not-a-real-key";
+  await home();
+  await settings();
+  const field = page.getByLabel("OpenAI API key", { exact: true });
+  assert.equal(await field.getAttribute("type"), "password");
+  await field.fill(fake);
+  await button("Save OpenAI key").click();
+  await page.getByText("OpenAI API key saved", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "");
+  const state = await api(url, "ai/status");
+  assert.equal(state.openai.configured, true);
+  assert.ok(!JSON.stringify(state).includes(fake));
+  assert.ok(!JSON.stringify(await api(url, "settings")).includes(fake));
+  assert.ok(!await page.evaluate((key) => JSON.stringify(localStorage).includes(key), fake));
+  await tab("Batch").click();
+  const method = page.getByLabel("Identification method");
+  await method.waitFor();
+  assert.equal(await method.inputValue(), "openai");
+  const toggle = page.getByRole("checkbox", { name: "Auto-identify new pairs" });
+  await toggle.check();
+  await method.selectOption("local");
+  assert.equal(await toggle.isChecked(), false);
+  await tab("Scan").click();
+  await method.waitFor();
+  assert.equal(await method.inputValue(), "local");
+  assert.equal(await toggle.isChecked(), false);
+});
+
+test("batch photography continues during identification, matches the right pair and gates uncertain finishes", async (t) => {
+  const { page, home, button, tab } = await open(t);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await installCamera(page, "Camo", "Win32");
+  const calls = [], posts = [];
+  let finishFirst;
+  const hold = new Promise((resolve) => { finishFirst = resolve; });
+  await page.route("**/api/ai/status", (route) => route.fulfill({ json: { configured: true, openai: { configured: true }, anthropic: { configured: false } } }));
+  await page.route("**/api/ai/identify", async (route) => {
+    const data = route.request().postDataJSON();
+    calls.push(data);
+    const first = calls.length === 1;
+    if (first) await hold;
+    await route.fulfill({ json: first ? rookie : { ...rookie, name: "Second card", confidence: "medium", variantStatus: "unclear", uncertainties: ["Check the foil."] } });
+  });
+  await home();
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await button("Scan a batch").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await button("Connect iPhone").click();
+  await button(/Capture front/).waitFor();
+  const progress = page.locator(".capture-progress");
+  const pair = async (count) => {
+    await page.locator("video").click();
+    await page.keyboard.press("Space");
+    await button("Save front only").waitFor();
+    await page.keyboard.press("Space");
+    await progress.getByText(count + " in batch").waitFor();
+  };
+  try {
+    await pair(1);
+    await progress.getByText(/1 identifying/).waitFor();
+    await page.evaluate(() => { window.phoneTest.paper = "yellow"; });
+    await page.locator("video").evaluate((video) => new Promise((resolve) => video.requestVideoFrameCallback(() =>
+      video.requestVideoFrameCallback(() => resolve()))));
+    await pair(2);
+    await progress.getByText(/Second card/).waitFor();
+    await button("Review 2 cards").click();
+    await page.getByText(/Check the foil/).waitFor();
+  } finally { finishFirst(); }
+  const first = page.locator(".batch-row").first();
+  await first.getByText("Olivia Lake", { exact: true }).waitFor();
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((body) => body.provider === "openai" && body.front && body.back && Object.keys(body).length === 3));
+  await first.getByRole("button", { name: "Confirm identity" }).click();
+  await first.locator("summary").first().click();
+  assert.equal(await first.getByLabel("Selling price (CAD)").inputValue(), "");
+  assert.equal(await first.getByLabel("I inspected this condition").isChecked(), false);
+  await button(/Check matches 1/).click();
+  assert.equal(await page.locator(".batch-row").count(), 1);
+  assert.equal(await button("Confirm identity").count(), 0);
+  await home();
+  await tab("Batch").click();
+  await first.getByText("Olivia Lake", { exact: true }).waitFor();
+  await page.getByText(/Check the foil/).waitFor();
+  assert.deepEqual(posts, ["/api/ai/identify", "/api/ai/identify"]);
+});
+
+for (const source of ["your collection", "hockey.csv"]) {
+test("real local OCR reads a synthetic back via " + source + " without a paid call, even with OpenAI enabled", async (t) => {
+  const { page, home, tab, url, settings, button } = await open(t);
+  if (source === "your collection") {
+    await api(url, "items", { id: "ref", name: rookie.name, year: rookie.year, cardSet: rookie.set, cardNumber: rookie.number, parallel: "Gold" });
+  } else {
+    await home();
+    await settings();
+    await page.getByText("Import a checklist", { exact: true }).click();
+    await page.getByLabel("Checklist file").setInputFiles({
+      name: source, mimeType: "text/csv", buffer: Buffer.from("Player,Card Number,Parallel\nOlivia Lake,215,Gold\nTest Rookie,007,Blue\n"),
+    });
+    await page.getByLabel("Default set").fill("Premier");
+    await page.getByLabel("Default year or season").fill("2024");
+    await button("Preview checklist").click();
+    await page.getByText(/Test Rookie.+#007/).waitFor();
+    await button("Save checklist").click();
+    await page.getByText(/hockey.csv · 2 reference cards/).waitFor();
+    assert.equal((await api(url, "items")).length, 0);
+  }
+  await page.route("**/api/ai/status", (route) => route.fulfill({ json: { configured: true, openai: { configured: true }, anthropic: { configured: false } } }));
+  await home();
+  const paid = [], external = [];
+  page.on("request", (request) => {
+    if (/^https?:/.test(request.url()) && !request.url().startsWith(url + "/")) external.push(request.url());
+    if (request.method() === "POST" && request.url().includes("/api/ai")) paid.push(request.url());
+  });
+  await page.route("**/api/ai/identify", (route) => route.fulfill({ status: 422, json: {} }));
+  await tab("Batch").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  const back = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 920; canvas.height = 1000;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, 920, 1000);
+    ctx.fillStyle = "black"; ctx.font = "bold 76px sans-serif";
+    ["OLIVIA LAKE", "PREMIER", "2024", "No. 215"].forEach((text, i) => ctx.fillText(text, 100, 150 + i * 190));
+    return canvas.toDataURL();
+  });
+  const files = (backData) => [photo, backData].map((url, i) => ({
+    name: i + ".png", mimeType: "image/png", buffer: Buffer.from(url.split(",")[1], "base64"),
+  }));
+  const upload = page.locator(".batch-intake input[type=file]");
+  await upload.setInputFiles(files(back));
+  await page.getByText("Local match from " + source + " · No API call").waitFor({ timeout: 35000 });
+  const row = page.locator(".batch-row").first();
+  await row.locator("summary").first().click();
+  assert.equal(await row.getByLabel("Card number").inputValue(), "215");
+  assert.equal(await row.getByLabel("Parallel / variant").inputValue(), "");
+  assert.equal(await row.getByLabel("Exact identity and variant reviewed").isChecked(), false);
+  await page.getByLabel("Identification method").selectOption("local");
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await upload.setInputFiles(files(photo));
+  await page.getByText(/No unique local match/).waitFor();
+  assert.deepEqual(paid, []);
+  assert.deepEqual(external, []);
+  if (source === "hockey.csv") {
+    await settings();
+    page.once("dialog", (dialog) => dialog.accept());
+    await button("Remove hockey.csv").click();
+    await button("Remove hockey.csv").waitFor({ state: "detached" });
+    assert.equal((await api(url, "items")).length, 0);
+    assert.equal((await api(url, "listings")).length, 0);
+  }
+});
+}
+
+async function openSingleScan(t) {
+  const { page, home, button, tab } = await open(t);
+  const calls = [], posts = [];
+  await page.route("**/api/ai/status", (route) => route.fulfill({ json: {
+    configured: false, openai: { configured: true }, anthropic: { configured: false },
+  } }));
+  await page.route("**/api/ai", (route) => route.abort());
+  await page.route("**/api/ai/identify", (route) => {
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({ json: {
+      name: "Test Rookie", set: "Premier", year: "2024", number: "007", type: "sports",
+      manufacturer: "Example", sport: "Hockey", team: "Blue", confidence: "medium",
+      evidence: "The back shows #007.", variantStatus: "unclear", uncertainties: ["Check the finish."],
+    } });
+  });
+  await home();
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await tab("Scan").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  async function upload(side, color) {
+    const dataUrl = await page.evaluate((fill) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 600;
+      canvas.height = 640;
+      const context = canvas.getContext("2d");
+      context.fillStyle = fill;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL();
+    }, color);
+    const input = page.locator("input[capture]:enabled");
+    await input.waitFor({ state: "attached" });
+    await input.setInputFiles({
+      name: side + ".png", mimeType: "image/png", buffer: Buffer.from(dataUrl.split(",")[1], "base64"),
+    });
+    await button("Retake " + side).waitFor();
+    return dataUrl;
+  }
+  return { page, button, upload, calls, posts };
+}
+
+test("Scan sends only an opted-in pair, reuses it on retake and preserves corrections without pricing", async (t) => {
+  const { page, button, upload, calls, posts } = await openSingleScan(t);
+  const consent = page.getByRole("checkbox", { name: "Auto-identify new pairs" });
+  assert.equal(await consent.isChecked(), false);
+  await upload("front", "white");
+  await consent.check();
+  const back = await upload("back", "green");
+  await button("Retake front").click();
+  const front = await upload("front", "blue");
+  const suggestion = page.getByRole("region", { name: "Suggested card" });
+  await suggestion.getByText("Test Rookie").waitFor();
+  await suggestion.getByText("Check the finish.").waitFor();
+  assert.deepEqual(calls, [{ provider: "openai", front, back }]);
+  assert.equal(await button("ID Only").isDisabled(), true);
+  assert.equal(await button("Visual Search").isDisabled(), true);
+  await button("Skip").click();
+  await page.getByText("Identify & Price", { exact: true }).waitFor();
+  await suggestion.getByText("Test Rookie").waitFor();
+  await button("Step 1: Capture").click();
+  await suggestion.getByText("Test Rookie").waitFor();
+  await button("Skip").click();
+  await button("Use suggestion").click();
+  assert.equal(calls.length, 1);
+  await page.getByText("Card Details", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Card #").inputValue(), "007");
+  assert.equal(await page.getByLabel("Manufacturer").inputValue(), "Example");
+  const name = page.getByLabel("Name *", { exact: true });
+  await name.fill("My correction");
+  await button("Step 1: Capture").click();
+  await button("Retake back").click();
+  await upload("back", "green");
+  await button("Use suggestion").click();
+  assert.equal(await name.inputValue(), "My correction");
+  await button("Step 2: Identify").click();
+  assert.equal(await button("Search prices with Anthropic").isDisabled(), true);
+  await page.getByPlaceholder("Card name or search...").press("Enter");
+  await page.getByText(/Optional AI pricing requires Anthropic/).waitFor();
+  await page.reload();
+  await page.locator(".seller-stages").waitFor();
+  await page.getByRole("tab", { name: "Scan", exact: true }).click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await upload("front", "blue");
+  await upload("back", "green");
+  await page.getByText(/Reused identical photos/).waitFor();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(posts, ["/api/ai/identify"]);
+});
+
+test("Scan keeps front-only ID explicit with automatic identification off", async (t) => {
+  const { page, button, upload, calls, posts } = await openSingleScan(t);
+  const front = await upload("front", "orange");
+  assert.equal(calls.length, 0);
+  await button("ID Only").click();
+  await page.getByText("Identify & Price", { exact: true }).waitFor();
+  assert.deepEqual(calls, [{ provider: "openai", front, back: null }]);
+  assert.equal(await button("ID Only").isDisabled(), true);
+  assert.deepEqual(posts, ["/api/ai/identify"]);
+});
