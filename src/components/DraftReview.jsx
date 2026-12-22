@@ -13,7 +13,7 @@ import { checkedEbayPublishRequest, formatCheckedAmount, freshEbayCheck } from "
 import "../styles/seller.css";
 
 export default function DraftReview({ listing, card = {}, onClose }) {
-  const { catalog, listings, setCatalog, setListings, useServer } = useData();
+  const { catalog, listings, setCatalog, setListings, useServer, hydrateCollections } = useData();
   const key = `draft_review_${listing.id}`;
   const [form, setForm] = useState(() => loadData(key, { ...draftReviewValues(listing, card), frontImgId: card.frontImgId || null, backImgId: card.backImgId || null }));
   const [photos, setPhotos] = useState({});
@@ -113,8 +113,11 @@ export default function DraftReview({ listing, card = {}, onClose }) {
       const nextCatalog = latest.current.catalog.map((entry) => entry.id === saved.item.id ? saved.item : entry);
       const nextListings = latest.current.listings.map((entry) => entry.id === saved.listing.id ? saved.listing : entry);
       if (!saveData("catalog", nextCatalog) || !saveData("listings", nextListings)) throw new Error(useServer ? "Saved to the server, but this device could not save a copy. Free storage before publishing." : "Could not save the draft on this device. Free storage and retry.");
-      setCatalog((previous) => previous.map((entry) => entry.id === saved.item.id ? saved.item : entry));
-      setListings((previous) => previous.map((entry) => entry.id === saved.listing.id ? saved.listing : entry));
+      if (useServer) hydrateCollections({ catalog: [saved.item], listings: [saved.listing] }, { merge: true });
+      else {
+        setCatalog((previous) => previous.map((entry) => entry.id === saved.item.id ? saved.item : entry));
+        setListings((previous) => previous.map((entry) => entry.id === saved.listing.id ? saved.listing : entry));
+      }
       if (!mounted.current) return;
       setMessage("Draft changes saved.");
       if (runCheck) {
@@ -139,7 +142,7 @@ export default function DraftReview({ listing, card = {}, onClose }) {
     try {
       // Publish the checked server snapshot, never save edited fields in this action.
       const channel = await marketplacesAPI.publish(request);
-      setListings((previous) => previous.map((entry) => entry.id === listing.id ? applyChannelToListing(entry, channel) : entry));
+      hydrateCollections({ listings: [applyChannelToListing(listing, channel)] }, { merge: true });
       const summary = summarizePublishOutcome(channel, { marketplace: "ebay", label: "eBay", listingId: listing.id });
       if (mounted.current) setMessage(summary.message);
     } catch (failure) {
@@ -147,7 +150,7 @@ export default function DraftReview({ listing, card = {}, onClose }) {
       // Read authoritative state after a timeout; never repeat a create request here.
       await listingsAPI.list().then((rows) => {
         const current = rows.find((entry) => entry.id === listing.id);
-        if (current) setListings((previous) => previous.map((entry) => entry.id === current.id ? current : entry));
+        if (current) hydrateCollections({ listings: [current] }, { merge: true });
       }).catch(() => {});
     } finally {
       inFlight.current = false;

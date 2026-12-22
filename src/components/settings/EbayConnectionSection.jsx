@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useToast } from "../Toast";
+import { settingsAPI } from "../../lib/api";
 import { apiPath } from "../../lib/apiBase";
 import { IconBarChart, IconCheck, IconPlus, IconUpload, Spinner } from "../Icons";
 
@@ -14,7 +15,7 @@ function EbayConnectionSection({ onStatusChange }) {
 
   useEffect(() => {
     const refreshStatus = () => {
-      fetch(apiPath("/ebay/status")).then((r) => r.json()).then(setStatus).catch(() => {});
+      settingsAPI.ebayStatus().then(setStatus).catch(() => {});
     };
     refreshStatus();
     // The desktop app authorizes eBay in the system browser (see authorize
@@ -28,21 +29,12 @@ function EbayConnectionSection({ onStatusChange }) {
     if (!creds.appId || !creds.certId || !creds.ruName) { toast.error("App ID, Cert ID, and RuName are required"); return; }
     setSaving(true);
     try {
-      const r = await fetch(apiPath("/ebay/credentials"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          appId: creds.appId, certId: creds.certId, devId: creds.devId, ruName: creds.ruName,
-          sandbox: creds.sandbox, callbackUrl,
-        }),
-      });
-      if (r.ok) {
-        setStatus((p) => ({ ...p, configured: true, sandbox: creds.sandbox }));
-        setShowSetup(false);
-        toast.success("eBay credentials saved");
-        onStatusChange?.();
-      } else toast.error("Failed to save credentials");
-    } catch { toast.error("Server not reachable"); }
+      await settingsAPI.saveEbayCredentials({ ...creds, callbackUrl });
+      setStatus((p) => ({ ...p, configured: true, sandbox: creds.sandbox }));
+      setShowSetup(false);
+      toast.success("eBay credentials saved");
+      onStatusChange?.();
+    } catch (error) { toast.error(error.message || "Failed to save credentials"); }
     setSaving(false);
   };
 
@@ -63,10 +55,14 @@ function EbayConnectionSection({ onStatusChange }) {
 
   const disconnect = async () => {
     if (!window.confirm("Disconnect eBay?")) return;
-    await fetch(apiPath("/ebay/disconnect"), { method: "POST" }).catch(() => {});
-    setStatus({ configured: true, connected: false, sandbox: status.sandbox });
-    toast.info("eBay disconnected");
-    onStatusChange?.();
+    setSaving(true);
+    try {
+      await settingsAPI.disconnectEbay();
+      setStatus({ configured: true, connected: false, sandbox: status.sandbox });
+      toast.info("eBay disconnected");
+      onStatusChange?.();
+    } catch (error) { toast.error(error.message || "Failed to disconnect eBay"); }
+    finally { setSaving(false); }
   };
 
   const setEnvironment = async (sandbox) => {
@@ -75,18 +71,12 @@ function EbayConnectionSection({ onStatusChange }) {
     if (status.connected && !window.confirm(`Switch to ${target}? This disconnects eBay and you will need to authorize again.`)) return;
     setSaving(true);
     try {
-      const r = await fetch(apiPath("/ebay/environment"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sandbox }),
-      });
-      if (r.ok) {
-        setStatus((p) => ({ ...p, connected: false, sandbox }));
-        setCreds((p) => ({ ...p, sandbox }));
-        toast.success(`eBay set to ${target}. Authorize to connect.`);
-        onStatusChange?.();
-      } else toast.error("Failed to change eBay environment");
-    } catch { toast.error("Server not reachable"); }
+      await settingsAPI.setEbayEnvironment(sandbox);
+      setStatus((p) => ({ ...p, connected: false, sandbox }));
+      setCreds((p) => ({ ...p, sandbox }));
+      toast.success(`eBay set to ${target}. Authorize to connect.`);
+      onStatusChange?.();
+    } catch (error) { toast.error(error.message || "Failed to change eBay environment"); }
     setSaving(false);
   };
 
@@ -112,7 +102,7 @@ function EbayConnectionSection({ onStatusChange }) {
         <div>
           <div className="text-xs text-dim mb-8">eBay authorized. Listings will publish directly.</div>
           <div className="flex gap-8">
-            <button className="btn btn-ghost btn-sm" style={{ color: "var(--red)" }} onClick={disconnect}>Disconnect</button>
+            <button className="btn btn-ghost btn-sm" style={{ color: "var(--red)" }} disabled={saving} onClick={disconnect}>Disconnect</button>
           </div>
         </div>
       ) : status.configured ? (

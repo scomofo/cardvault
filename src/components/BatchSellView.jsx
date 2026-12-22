@@ -9,9 +9,9 @@ import BatchInventoryPicker from "./batch/BatchInventoryPicker";
 import "../styles/batchSell.css";
 
 const FILTERS = [["all", "All"], ["review", "Needs review"], ["ready", "Ready"], ["lot", "Lot / low return"], ["saved", "Saved drafts"]];
-export default function BatchSellView({ onNavigate }) {
+export default function BatchSellView({ onNavigate, startCapture = false }) {
   const actions = useBatchDraft();
-  const [capture, setCapture] = useState(false), [paired, setPaired] = useState(false), [filter, setFilter] = useState("all");
+  const [capture, setCapture] = useState(startCapture), [paired, setPaired] = useState(false), [filter, setFilter] = useState("all");
   const [presetName, setPresetName] = useState(""), [condition, setCondition] = useState("");
   if (actions.loading || actions.data.loading) return <section className="batch-sell"><h1>Sell a batch</h1><p role="status">Restoring your selling queue…</p></section>;
   if (!actions.session) return <section className="batch-sell"><h1>Sell a batch</h1><p role="alert">{actions.error || "The batch could not be loaded. Your stored data has not been cleared."}</p><button className="btn btn-primary" onClick={actions.reload}>Retry loading</button></section>;
@@ -24,7 +24,7 @@ export default function BatchSellView({ onNavigate }) {
   const importFiles = (files) => { if (files.length) actions.importPhotos([...files], paired); };
 
   return <section className="batch-sell fade" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!disabled) importFiles(event.dataTransfer.files); }}>
-    <header className="batch-heading"><div><h1>Sell a batch</h1><p>Photos or inventory → reviewed drafts → check and explicitly approve publication.</p></div><span className="badge badge-dim">{actions.data.useServer ? "Server connected" : "Offline / local drafts"}</span></header>
+    <header className="batch-heading"><div><h1>Sell a batch</h1><p>Add cards, review the details and save drafts. You choose when to publish.</p></div><span className="badge badge-dim">{actions.data.useServer ? "Server connected" : "Offline / local drafts"}</span></header>
     <p className="batch-status" role="status">{actions.identifyProgress ? `Identifying ${actions.identifyProgress.done} of ${actions.identifyProgress.total}…` : (actions.busy || (actions.saving ? "Saving your changes…" : "Batch saved on this browser and device"))}</p>
     {actions.error && <div className="card batch-error" role="alert">{actions.error}<button className="btn btn-outline" onClick={actions.reload}>Reload saved batch</button></div>}
     {!actions.data.useServer && <p className="batch-warning">Drafts stay on this device until server sync. Reconnect and check the latest inventory before live publication.</p>}
@@ -32,7 +32,8 @@ export default function BatchSellView({ onNavigate }) {
       <div className="card batch-intake"><h2>Add your cards</h2><div className="batch-toolbar"><button className="btn btn-primary" disabled={disabled} onClick={() => setCapture(true)}>Photograph cards</button><button className="btn btn-outline" disabled={disabled} onClick={actions.addManual}>Add manual card</button><label className={`btn btn-outline batch-upload ${disabled ? "disabled" : ""}`}>Import photos<input type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={disabled} onChange={(event) => { importFiles(event.target.files); event.target.value = ""; }} /></label><label className="batch-check"><input type="checkbox" checked={paired} disabled={disabled} onChange={(event) => setPaired(event.target.checked)} />Front/back pairs in selection order</label></div><p className="batch-help">Drag photos here too. Unpaired photos become separate fronts; add their backs during review. Camera frames are saved after you add the card.</p></div>
       <BatchInventoryPicker actions={actions} disabled={disabled} />
     </>}
-    <details className="card" open={!entries.length}>
+    {!capture && <>
+    <details className="card">
       <summary>Selling defaults and saved presets</summary>
       <fieldset disabled={disabled} className="batch-fields">
         <p className="batch-help">These are your estimates, not live carrier quotes. New cards inherit these defaults; existing queue entries change only when you apply them.</p>
@@ -51,5 +52,6 @@ export default function BatchSellView({ onNavigate }) {
     {entries.filter((entry) => filter === "all" || actions.readiness(entry).bucket === filter).map((entry) => <BatchDraftRow key={entry.id} entry={entry} actions={actions} disabled={disabled} onNavigate={onNavigate} />)}
     <BatchPublishPanel listings={actions.data.listings} useServer={actions.data.useServer} onNavigate={onNavigate} />
     {entries.length > 0 && <footer className="card batch-save-bar"><div><strong>{readyCount} selected ready for drafts</strong><p className="batch-help">{counts.review} need review · {counts.lot} held for lots / low return · {counts.saved} saved</p><p className="batch-help">Estimated proceeds use {(actions.feeRate * 100).toFixed(2)}% fees on price + buyer shipping, less postage and packaging. Not profit; acquisition cost and other charges are excluded.</p></div><div className="batch-toolbar"><button className="btn btn-primary" disabled={disabled || actions.saving || !readyCount} onClick={actions.saveSelected}>Save {readyCount} reviewed drafts</button>{counts.saved > 0 && <button className="btn btn-ghost" disabled={disabled} onClick={actions.clearFinished}>Clear finished from queue</button>}</div></footer>}
+    </>}
   </section>;
 }

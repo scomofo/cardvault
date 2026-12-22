@@ -1,165 +1,109 @@
-import { diffById } from "./diffById.js";
+import { createChangeJournal } from "./changeJournal.js";
 
-export function createSyncEngine({ onSyncStateChange } = {}) {
-  const syncTimers = {};
-  const syncTimerCallbacks = {};
-  const activePromises = new Set();
-  const lastSynced = {};
-  const syncInFlight = {};
-  const pendingSync = {};
-  let lastSyncState = false;
-
-  function setSyncState() {
-    const nextSyncState = Object.values(syncInFlight).some(Boolean);
-    if (nextSyncState === lastSyncState) return;
-    lastSyncState = nextSyncState;
-    onSyncStateChange?.(nextSyncState);
+async function write(api, { id, before, local, offline }) {
+  if (local) {
+    if (!before && offline && api.prepareCreate) await api.prepareCreate(local);
+    return before ? api.update(id, local) : api.create(local);
   }
-
-  function isAlreadyDeletedError(error) {
-    const message = String(error?.message || "").toLowerCase();
-    const status = error?.status;
-    return status === 404 || message.includes("not found") || message.includes("404");
+  try {
+    return await api.delete(id);
+  } catch (error) {
+    // A confirmed missing record already matches a requested deletion.
+    if (error?.status !== 404) throw error;
   }
+}
 
-  async function performCollectionSync(key, api, current) {
-    const previous = lastSynced[key] || [];
-    const { added, removed, changed } = diffById(previous, current);
-    const tasks = [
-      ...added.map((item) => ({ kind: "added", item, run: () => api.create(item) })),
-      ...changed.map((item) => ({ kind: "changed", item, run: () => api.update(item.id, item) })),
-      ...removed.map((item) => ({ kind: "removed", item, run: () => api.delete(item.id) })),
-    ];
+export function createSyncEngine({ onSyncStateChange, ...options } = {}) {
+  const journal = createChangeJournal(options);
+  const timers = new Map();
+  const active = new Map();
+  const queued = new Map();
 
-    if (tasks.length === 0) {
-      lastSynced[key] = current;
-      const pending = pendingSync[key];
-      if (pending) {
-        delete pendingSync[key];
-        performCollectionSync(key, pending.api, pending.current);
-        return;
-      }
-      syncInFlight[key] = false;
-      setSyncState();
-      return;
+  function start(key, task) {
+    if (active.has(key)) {
+      queued.set(key, task);
+      return active.get(key);
     }
-
-    // Await every operation (not Promise.all) so a newer queued sync never
-    // starts while an older request is still in flight and able to overwrite
-    // it. Reconcile each success into the snapshot so one failure does not
-    // discard the other records' progress; treat a delete 404 as convergence.
-    const results = await Promise.allSettled(tasks.map((task) => task.run()));
-    const nextSnapshot = new Map((lastSynced[key] || []).map((item) => [item.id, item]));
-    const currentMap = new Map(current.map((item) => [item.id, item]));
-    let sawFailure = false;
-    results.forEach((result, index) => {
-      const task = tasks[index];
-      if (result.status === "fulfilled") {
-        if (task.kind === "removed") {
-          nextSnapshot.delete(task.item.id);
-        } else if (currentMap.has(task.item.id)) {
-          nextSnapshot.set(task.item.id, currentMap.get(task.item.id));
-        }
-      } else if (task.kind === "removed" && isAlreadyDeletedError(result.reason)) {
-        nextSnapshot.delete(task.item.id);
-      } else {
-        sawFailure = true;
-        console.warn(`Sync error (${key}):`, result.reason);
-      }
+    if (!active.size) onSyncStateChange?.(true);
+    const promise = (async () => {
+      do {
+        queued.delete(key);
+        await task();
+        task = queued.get(key);
+      } while (task);
+    })().finally(() => {
+      active.delete(key);
+      if (!active.size) onSyncStateChange?.(false);
     });
-    lastSynced[key] = [...nextSnapshot.values()];
-
-    if (!sawFailure) {
-      // All operations converged; adopt anything else already in current
-      // (e.g. records that became no-ops while we were in flight).
-      lastSynced[key] = current;
-    }
-
-    const pending = pendingSync[key];
-    if (pending) {
-      delete pendingSync[key];
-      performCollectionSync(key, pending.api, pending.current);
-      return;
-    }
-    syncInFlight[key] = false;
-    setSyncState();
+    active.set(key, promise);
+    return promise;
   }
 
-  function syncCollection(key, api, current) {
-    if (syncInFlight[key]) {
-      pendingSync[key] = { api, current };
-      return;
-    }
+  function schedule(key, task, delay) {
+    clearTimeout(timers.get(key)?.timer);
+    const run = () => {
+      timers.delete(key);
+      return start(key, task);
+    };
+    timers.set(key, { timer: setTimeout(run, delay), run });
+  }
 
-    syncInFlight[key] = true;
-    setSyncState();
-    performCollectionSync(key, api, current);
+  function sync(key, api, replay = false) {
+    return async () => {
+      const batch = journal.begin(key, replay);
+      const results = await Promise.allSettled(batch.map((entry) => write(api, entry)));
+      journal.finish(key, batch, results);
+    };
   }
 
   function scheduleCollectionSync(key, api, current, delay = 500) {
-    clearTimeout(syncTimers[key]);
-    const callback = () => {
-      delete syncTimers[key];
-      delete syncTimerCallbacks[key];
-      const promise = (async () => {
-        syncCollection(key, api, current);
-      })();
-      activePromises.add(promise);
-      promise.finally(() => activePromises.delete(promise));
-      return promise;
-    };
-    syncTimerCallbacks[key] = callback;
-    syncTimers[key] = setTimeout(callback, delay);
+    // Save the intent before the debounce starts, including in local mode.
+    journal.stage(key, current, !api);
+    if (api) schedule(key, sync(key, api), delay);
   }
 
   function scheduleValueSync(key, syncer, value, delay = 500) {
-    clearTimeout(syncTimers[key]);
-    const callback = () => {
-      delete syncTimers[key];
-      delete syncTimerCallbacks[key];
-      const promise = syncer(value).catch((error) => {
-        console.warn(`Sync error (${key}):`, error);
-      });
-      activePromises.add(promise);
-      promise.finally(() => activePromises.delete(promise));
-      return promise;
-    };
-    syncTimerCallbacks[key] = callback;
-    syncTimers[key] = setTimeout(callback, delay);
+    schedule(key, async () => {
+      try { await syncer(value); }
+      catch (error) { console.warn(`Sync error (${key}):`, error); }
+    }, delay);
   }
 
   async function flushSync() {
-    // 1. Immediately fire all pending scheduled timer callbacks
-    const keys = Object.keys(syncTimers);
-    for (const key of keys) {
-      clearTimeout(syncTimers[key]);
-      const cb = syncTimerCallbacks[key];
-      delete syncTimers[key];
-      delete syncTimerCallbacks[key];
-      if (cb) cb();
+    while (timers.size || active.size) {
+      for (const { timer, run } of [...timers.values()]) {
+        clearTimeout(timer);
+        run();
+      }
+      await Promise.allSettled([...active.values()]);
     }
-    // 2. Wait for all in-flight sync promises to settle
-    while (activePromises.size > 0 || Object.values(syncInFlight).some(Boolean)) {
-      await Promise.allSettled(Array.from(activePromises));
-      // allow event loop tick for queued microtasks
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    return journal.status();
   }
 
-  function setSnapshot(snapshot) {
-    Object.assign(lastSynced, snapshot);
+  async function replay(apis, cancelled = () => false) {
+    // The caller orders collections so parents (cards, listings, sales) exist
+    // before their dependent records (listings, sales, orders) are submitted.
+    const pending = new Set(journal.pendingKeys());
+    for (const [key, api] of Object.entries(apis)) {
+      if (cancelled()) break;
+      if (pending.has(key)) await start(key, sync(key, api, true));
+    }
+    return journal.status();
   }
 
   function clearTimers() {
-    Object.values(syncTimers).forEach(clearTimeout);
+    for (const { timer } of timers.values()) clearTimeout(timer);
+    timers.clear();
+    queued.clear();
+  }
+
+  function setSnapshot(snapshot) {
+    for (const [key, rows] of Object.entries(snapshot)) journal.hydrate(key, rows);
   }
 
   return {
-    clearTimers,
-    flushSync,
-    scheduleCollectionSync,
-    scheduleValueSync,
-    setSnapshot,
+    clearTimers, flushSync, replay, scheduleCollectionSync, scheduleValueSync, setSnapshot,
+    pending: journal.pending, pendingRows: journal.pendingRows, hydrate: journal.hydrate, rows: journal.rows, status: journal.status, acceptServer: journal.acceptServer,
   };
 }
 

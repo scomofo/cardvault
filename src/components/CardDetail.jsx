@@ -3,10 +3,10 @@ import { useToast } from "./Toast";
 import { PLATFORMS } from "../lib/constants";
 import { useFeeModels } from "../hooks/useFeeModels";
 import { condOf, fmtShort, uid } from "../lib/utils";
-import { buildManualSaleFulfillment } from "../lib/salesViewState";
+import { buildManualSaleFulfillment, hydrateManualSale } from "../lib/salesViewState";
 import { toggleCardListing } from "../lib/cardDetailState";
 import { useData } from "../lib/DataContext";
-import { decisionsAPI, automationAPI, itemsAPI, salesAPI, ordersAPI, listingsAPI } from "../lib/api";
+import { decisionsAPI, automationAPI, itemsAPI, salesAPI, listingsAPI } from "../lib/api";
 import { calculateGrade, gradeToTerm, generateConditionReport } from "../lib/grading";
 import PriceChart from "./PriceChart";
 import { aiGradePredict } from "../lib/ai";
@@ -30,11 +30,10 @@ function DetailPhoto({ src, side, name }) {
   );
 }
 
-export default function CardDetail({ detail, detailFrontImg, detailBackImg, catalog, setCatalog, sales, setSales, listings, setListings, onBack }) {
+export default function CardDetail({ detail, detailFrontImg, detailBackImg, catalog, setCatalog, listings, setListings, onBack }) {
   const toast = useToast();
   const { getFeeRate } = useFeeModels();
-  const { useServer, setOrders: setContextOrders } = useData() || {};
-  void sales;
+  const { useServer, queueManualSale, hydrateCollections, flushSync } = useData() || {};
   const [gradePred, setGradePred] = useState(null);
   const [predicting, setPredicting] = useState(false);
   const [salePrice, setSalePrice] = useState("");
@@ -52,11 +51,10 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   const [autoGrading, setAutoGrading] = useState(null);
   const [autoDuplicates, setAutoDuplicates] = useState(null);
   const isListed = detail?.status === "listed" || (detail?.listedOn || []).length > 0;
-  // Sales/orders POST are idempotent upserts by id (server reconciles a
-  // retry against the same record). A retry after markSold's sale succeeds
-  // but its order fails must reuse the same ids, or it mints a duplicate
-  // sale instead of completing the missing order.
-  const _saleAttemptRef = useRef(null);
+  const saleAttempt = useRef(null);
+  const saleInFlight = useRef(false);
+  const [savingSale, setSavingSale] = useState(false);
+  const activeListing = listings?.find((l) => l.cardId === detail?.id && l.status === "active");
 
   const listedOnJoined = (detail?.listedOn || []).join("|");
 
@@ -89,63 +87,44 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   };
 
   const markSold = async (id) => {
-    if (!salePrice) { toast.error("Enter sale price"); return; }
-    const c = catalog.find((x) => x.id === id);
-    if (!c) return;
-    const activeListing = (listings || []).find((l) => l.cardId === id && l.status === "active");
-    if (activeListing) {
-      try {
-        const { sale, order } = buildManualSaleFulfillment({
-          idFactory: uid,
-          listing: activeListing,
-          card: c,
-          feeRate: getFeeRate(activeListing.platform),
-          salePrice,
-          trackingNumber: "",
-        });
-        if (useServer) {
-          await salesAPI.create(sale);
-          await ordersAPI.create(order);
-        }
-        setSales((p) => [sale, ...p]);
-        setContextOrders?.((p) => [order, ...p]);
-        setListings((p) => p.map((l) => (l.id === activeListing.id ? { ...l, status: "sold", soldPrice: sale.salePrice, soldDate: sale.date } : l)));
-        setCatalog((p) => p.map((x) => (x.id === id ? { ...x, status: "sold", soldPrice: sale.salePrice, soldPlatform: activeListing.platform } : x)));
-        toast.success(`Sold: ${c.name}. Order queued for shipping.`);
-      } catch (error) {
-        toast.error(`Sale save failed: ${error.message}`);
-        return;
-      }
-    } else {
-      const sale = {
-        id: uid(), cardId: id, cardName: c.name, set: c.set,
-        salePrice: parseFloat(salePrice), costBasis: parseFloat(c.costBasis) || 0,
-        platform: salePlatform, fees: parseFloat(saleFees) || 0,
-        shippingCost: parseFloat(saleShipping) || 0,
-        netProfit: parseFloat(salePrice) - (parseFloat(c.costBasis) || 0) - (parseFloat(saleFees) || 0) - (parseFloat(saleShipping) || 0),
-        date: new Date().toISOString(),
-      };
-      const order = {
-        id: uid(), saleId: sale.id, listingId: null, itemId: id,
-        cardName: c.name, platform: salePlatform, salePrice: sale.salePrice,
-        fees: sale.fees, shippingCharge: sale.shippingCost,
-        paymentStatus: "paid", fulfillmentStatus: "pending", soldAt: sale.date,
-      };
-      try {
-        if (useServer) {
-          await salesAPI.create(sale);
-          await ordersAPI.create(order);
-        }
-        setSales((p) => [sale, ...p]);
-        setContextOrders?.((p) => [order, ...p]);
-        setCatalog((p) => p.map((x) => (x.id === id ? { ...x, status: "sold", soldPrice: salePrice, soldPlatform: salePlatform } : x)));
-        toast.success("Marked as sold. Order queued for shipping.");
-      } catch (error) {
-        toast.error(`Sale save failed: ${error.message}`);
-        return;
-      }
+    if (saleInFlight.current) return;
+    const card = catalog.find((entry) => entry.id === id);
+    if (!card || card.status === "sold") return;
+    if (!salePrice || [salePrice, saleFees, saleShipping].some((value) => !Number.isFinite(Number(value)) || Number(value) < 0)) {
+      toast.error("Enter a valid sale price and non-negative costs");
+      return;
     }
-    setSalePrice(""); setSaleFees(""); setSaleShipping("");
+    const listing = activeListing || { id: null, cardId: id, cardName: card.name, platform: salePlatform };
+    const attempt = buildManualSaleFulfillment({
+      previousAttempt: saleAttempt.current,
+      idFactory: uid,
+      listing: { ...listing, shipping: saleShipping === "" ? listing.shipping : Number(saleShipping) },
+      card,
+      feeRate: activeListing ? getFeeRate(listing.platform) : 0,
+      fees: saleFees === "" ? undefined : Number(saleFees),
+      salePrice,
+    });
+    saleAttempt.current = attempt;
+    saleInFlight.current = true;
+    setSavingSale(true);
+    try {
+      if (useServer) {
+        await flushSync();
+        const saved = await salesAPI.recordManual(attempt);
+        hydrateManualSale(hydrateCollections, saved);
+      } else {
+        await queueManualSale(attempt);
+      }
+      saleAttempt.current = null;
+      setSalePrice(""); setSaleFees(""); setSaleShipping("");
+      if (useServer) toast.success(`Sold: ${card.name}. Order queued for shipping.`);
+      else toast.info("Sale and order saved on this device. Reconnect to sync before shipping.");
+    } catch (error) {
+      toast.error(`Sale could not be confirmed. ${error.message}`);
+    } finally {
+      saleInFlight.current = false;
+      setSavingSale(false);
+    }
   };
 
   const quickListAttempt = useRef(null);
@@ -480,13 +459,13 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
             <div className="lbl">Mark as Sold</div>
             <div className="form-grid mt-6">
               <input className="inp" type="number" step="0.01" placeholder="Sale price CAD" value={salePrice} onChange={(e) => setSalePrice(e.target.value)} />
-              <select className="inp" value={salePlatform} onChange={(e) => setSalePlatform(e.target.value)}>
+              <select className="inp" disabled={!!activeListing} value={activeListing?.platform ?? salePlatform} onChange={(e) => setSalePlatform(e.target.value)}>
                 {PLATFORMS.map((p) => <option key={p.v} value={p.v}>{p.l}</option>)}
               </select>
               <input className="inp" type="number" step="0.01" placeholder="Fees $" value={saleFees} onChange={(e) => setSaleFees(e.target.value)} />
               <input className="inp" type="number" step="0.01" placeholder="Shipping $" value={saleShipping} onChange={(e) => setSaleShipping(e.target.value)} />
             </div>
-            <button className="btn btn-success btn-sm mt-8" onClick={() => markSold(detail.id)}>
+            <button className="btn btn-success btn-sm mt-8" disabled={savingSale} onClick={() => markSold(detail.id)}>
               <IconCheck size={14} /> Mark Sold
             </button>
           </div>

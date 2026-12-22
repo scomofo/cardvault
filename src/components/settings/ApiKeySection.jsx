@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useToast } from "../Toast";
-import { apiPath } from "../../lib/apiBase";
+import { settingsAPI } from "../../lib/api";
 import { IconZap, IconCheck, IconEye } from "../Icons";
 
 export default
@@ -12,29 +12,20 @@ function ApiKeySection({ onStatusChange }) {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    fetch(apiPath("/ai/status")).then((r) => r.json()).then(setStatus).catch(() => {});
+    settingsAPI.aiStatus().then(setStatus).catch(() => {});
   }, []);
 
   const saveKey = async () => {
     if (!keyInput.trim()) return;
     setSaving(true);
     try {
-      const r = await fetch(apiPath("/ai/key"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: keyInput.trim() }),
-      });
-      const data = await r.json();
-      if (r.ok) {
-        setStatus(data);
-        setKeyInput("");
-        toast.success("API key saved");
-        onStatusChange?.(data);
-      } else {
-        toast.error(data.error || "Failed to save key");
-      }
-    } catch {
-      toast.error("Server not reachable");
+      const data = await settingsAPI.saveAiKey(keyInput.trim());
+      setStatus(data);
+      setKeyInput("");
+      toast.success("API key saved");
+      onStatusChange?.(data);
+    } catch (error) {
+      toast.error(error.message || "Failed to save key");
     }
     setSaving(false);
   };

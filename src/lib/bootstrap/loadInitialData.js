@@ -1,35 +1,16 @@
 import { loadData, loadString, saveData, saveString } from "../storage.js";
+import { validCollection } from "../sync/changeJournal.js";
 
-function loadLocalSnapshot() {
+export const collectionKeys = [
+  "purchases", "catalog", "listings", "sales", "orders", "trades", "watchlist", "gradings",
+];
+
+export function loadLocalSnapshot() {
   return {
-    catalog: loadData("catalog"),
-    sales: loadData("sales"),
-    orders: loadData("orders"),
-    trades: loadData("trades"),
-    watchlist: loadData("watchlist"),
-    gradings: loadData("gradings"),
-    listings: loadData("listings"),
-    purchases: loadData("purchases"),
+    ...Object.fromEntries(collectionKeys.map((key) => [key, loadData(key)])),
     userName: loadString("user", ""),
     shipFrom: loadString("addr", ""),
   };
-}
-
-function hasMeaningfulLocalData(local) {
-  return (
-    local.catalog.length > 0 ||
-    local.sales.length > 0 ||
-    local.orders.length > 0 ||
-    local.trades.length > 0 ||
-    local.watchlist.length > 0 ||
-    local.gradings.length > 0 ||
-    local.listings.length > 0 ||
-    local.purchases.length > 0
-  );
-}
-
-function toArray(value) {
-  return Array.isArray(value) ? value : [];
 }
 
 async function readWithRetry(read) {
@@ -41,55 +22,29 @@ async function readWithRetry(read) {
   }
 }
 
-function isServerEmpty(server) {
-  return (
-    toArray(server.catalog).length === 0 &&
-    toArray(server.sales).length === 0 &&
-    toArray(server.orders).length === 0 &&
-    toArray(server.trades).length === 0 &&
-    toArray(server.watchlist).length === 0 &&
-    toArray(server.gradings).length === 0 &&
-    toArray(server.listings).length === 0 &&
-    toArray(server.purchases).length === 0
-  );
+async function readCollections(apis) {
+  const values = await Promise.all(collectionKeys.map((key) => readWithRetry(async () => {
+    const rows = await apis[key === "catalog" ? "items" : key].list();
+    if (!validCollection(rows)) throw new Error(`Invalid ${key} response`);
+    return rows;
+  })));
+  return Object.fromEntries(collectionKeys.map((key, index) => [key, values[index]]));
 }
 
-function hasMeaningfulServerSettings(server) {
-  return (
-    server.settings?.userName != null && server.settings.userName !== ""
-  ) || (
-    server.settings?.shipFrom != null && server.settings.shipFrom !== ""
-  );
-}
-
-function persistServerSnapshot(server, setState) {
-  const collections = {
-    catalog: toArray(server.catalog),
-    sales: toArray(server.sales),
-    orders: toArray(server.orders),
-    trades: toArray(server.trades),
-    watchlist: toArray(server.watchlist),
-    gradings: toArray(server.gradings),
-    listings: toArray(server.listings),
-    purchases: toArray(server.purchases),
-  };
-
-  Object.entries(collections).forEach(([key, value]) => {
-    setState[key](value);
-    saveData(key, value);
-  });
-
-  if (server.settings?.userName != null) {
-    setState.userName(server.settings.userName);
-    saveString("user", server.settings.userName);
+// First connection can follow a mix of legacy local-only work and newer
+// journaled edits. Migrate the untouched inventory plus original edited rows.
+// New rows (including their photos) go through normal replay. A pending delete
+// already agrees with an empty server, so never recreate the deleted record.
+function migrationBaseline(local, changes) {
+  for (const key of collectionKeys) {
+    const pending = new Map(changes.filter((entry) => entry.key === key).map((entry) => [entry.id, entry]));
+    local[key] = local[key].flatMap((row) => {
+      const edit = pending.get(row.id);
+      if (!edit) return [row];
+      return edit.before && edit.local ? [edit.before] : [];
+    });
   }
-
-  if (server.settings?.shipFrom != null) {
-    setState.shipFrom(server.settings.shipFrom);
-    saveString("addr", server.settings.shipFrom);
-  }
-
-  return collections;
+  return local;
 }
 
 export async function loadInitialData({
@@ -97,75 +52,64 @@ export async function loadInitialData({
   apis,
   migrate,
   setState,
+  hydrate,
+  getPending = () => loadData("pendingWrites"),
+  cancelled = () => false,
 }) {
-  const local = loadLocalSnapshot();
-  const serverUp = await checkBackend();
-
-  if (!serverUp) {
+  if (!await checkBackend() || cancelled()) {
     return { useServer: false, snapshot: null };
   }
 
-  const [
-    catalog,
-    sales,
-    orders,
-    trades,
-    watchlist,
-    gradings,
-    listings,
-    purchases,
-    settings,
-  ] = await Promise.all([
-    readWithRetry(() => apis.items.list()),
-    readWithRetry(() => apis.sales.list()),
-    readWithRetry(() => apis.orders.list()),
-    readWithRetry(() => apis.trades.list()),
-    readWithRetry(() => apis.watchlist.list()),
-    readWithRetry(() => apis.gradings.list()),
-    readWithRetry(() => apis.listings.list()),
-    readWithRetry(() => apis.purchases.list()),
-    readWithRetry(() => apis.settings.get()),
+  const [server, settings] = await Promise.all([
+    readCollections(apis),
+    readWithRetry(async () => {
+      const value = await apis.settings.get();
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid settings response");
+      return value;
+    }),
   ]);
+  if (cancelled()) return { useServer: false, snapshot: null };
 
-  const server = {
-    catalog,
-    sales,
-    orders,
-    trades,
-    watchlist,
-    gradings,
-    listings,
-    purchases,
-    settings,
-  };
-
-  if (isServerEmpty(server) && hasMeaningfulLocalData(local)) {
-    await migrate({
+  // Legacy local-only installations get one migration. After the first server
+  // snapshot an empty database is meaningful, even if this device has a cache.
+  const firstEmpty = !loadData("serverSnapshotSeen", false) &&
+    collectionKeys.every((key) => server[key].length === 0);
+  const local = firstEmpty ? migrationBaseline(loadLocalSnapshot(), getPending()) : null;
+  let snapshot = server;
+  if (local && collectionKeys.some((key) => local[key].length > 0)) {
+    if (apis.catalog?.prepareCreate) {
+      for (const item of local.catalog) {
+        if (cancelled()) return { useServer: false, snapshot: null };
+        await apis.catalog.prepareCreate(item);
+      }
+    }
+    if (cancelled()) return { useServer: false, snapshot: null };
+    const result = await migrate({
       ...local,
-      userName: server.settings?.userName ?? local.userName,
-      shipFrom: server.settings?.shipFrom ?? local.shipFrom,
+      userName: settings.userName ?? local.userName,
+      shipFrom: settings.shipFrom ?? local.shipFrom,
     });
-    return {
-      useServer: true,
-      snapshot: {
-        catalog: local.catalog,
-        sales: local.sales,
-        orders: local.orders,
-        trades: local.trades,
-        watchlist: local.watchlist,
-        gradings: local.gradings,
-        listings: local.listings,
-        purchases: local.purchases,
-      },
-    };
+    if (cancelled()) return { useServer: false, snapshot: null };
+    if (result?.errors?.length) throw new Error("Some local records could not be migrated");
+    settings.userName ??= local.userName;
+    settings.shipFrom ??= local.shipFrom;
+    snapshot = Object.fromEntries(collectionKeys.map((key) => [key, local[key]]));
   }
 
-  if (!isServerEmpty(server) || hasMeaningfulServerSettings(server)) {
-    return {
-      useServer: true,
-      snapshot: persistServerSnapshot(server, setState),
-    };
+  if (hydrate) {
+    hydrate(snapshot, settings);
+  } else {
+    for (const [key, rows] of Object.entries(snapshot)) {
+      setState[key](rows);
+      saveData(key, rows);
+    }
+    for (const [key, storageKey] of [["userName", "user"], ["shipFrom", "addr"]]) {
+      if (settings[key] != null) {
+        setState[key](settings[key]);
+        saveString(storageKey, settings[key]);
+      }
+    }
   }
-
-  return { useServer: true, snapshot: {} };
+  saveData("serverSnapshotSeen", true);
+  return { useServer: true, snapshot };
 }

@@ -1,3 +1,5 @@
+import { validCollection } from "./sync/changeJournal.js";
+
 export async function loadServerSalesState({
   actionQueueAPI,
   ordersAPI,
@@ -5,22 +7,26 @@ export async function loadServerSalesState({
   salesAPI,
   itemsAPI,
 }) {
-  const [nextActionQueue, nextOrders, nextListings, nextSales, nextCatalog] =
-    await Promise.all([
-      actionQueueAPI.list().catch(() => []),
-      ordersAPI.list().catch(() => []),
-      listingsAPI.list().catch(() => []),
-      salesAPI.list().catch(() => []),
-      itemsAPI.list().catch(() => []),
-    ]);
-
-  return {
-    actionQueue: Array.isArray(nextActionQueue) ? nextActionQueue : [],
-    orders: Array.isArray(nextOrders) ? nextOrders : [],
-    listings: Array.isArray(nextListings) ? nextListings : [],
-    sales: Array.isArray(nextSales) ? nextSales : [],
-    catalog: Array.isArray(nextCatalog) ? nextCatalog : [],
-  };
+  // An omitted key means "leave the current collection alone". An empty
+  // array is authoritative only if it came from a successful read.
+  const sources = { actionQueue: actionQueueAPI, orders: ordersAPI, listings: listingsAPI, sales: salesAPI, catalog: itemsAPI };
+  const keys = Object.keys(sources);
+  const results = await Promise.allSettled(keys.map(async (key) => {
+    const rows = await sources[key].list();
+    if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))) {
+      throw new Error("Invalid collection");
+    }
+    if (key !== "actionQueue" && !validCollection(rows)) {
+      throw new Error("Missing or duplicate record id");
+    }
+    return rows;
+  }));
+  const state = { failed: [] };
+  results.forEach((result, i) => {
+    if (result.status === "fulfilled") state[keys[i]] = result.value;
+    else state.failed.push(keys[i]);
+  });
+  return state;
 }
 
 export function summarizeMarketplaceSyncResults(results, marketplace = "marketplace") {
@@ -32,6 +38,15 @@ export function summarizeMarketplaceSyncResults(results, marketplace = "marketpl
       type: "warning",
       message: `Sync needs review: ${firstMessage || "marketplace conflict detected"}`,
     };
+  }
+
+  const held = entries.find((entry) => {
+    const payment = entry?.order?.paymentStatus || entry?.order?.payment_status;
+    return payment && payment !== "paid";
+  });
+  if (held) {
+    const payment = held.order.paymentStatus || held.order.payment_status;
+    return { type: "warning", message: `Order ${payment.replaceAll("_", " ")}. Shipping is on hold.` };
   }
 
   if (entries.some((entry) => entry?.sale && entry?.order)) {
@@ -84,24 +99,37 @@ export function buildManualSaleFulfillment({
   listing,
   card,
   feeRate,
+  fees: enteredFees,
   salePrice,
   trackingNumber,
-  soldAt = new Date().toISOString(),
+  previousAttempt,
+  soldAt,
 }) {
-  const id = idFactory();
   const parsedPrice = parseFloat(salePrice);
   const price = Number.isNaN(parsedPrice) ? listing.startPrice : parsedPrice;
-  const fees = Math.round(price * feeRate * 100) / 100;
+  const fees = enteredFees ?? Math.round(price * feeRate * 100) / 100;
   const costBasis = parseFloat(card?.costBasis) || 0;
   const shipping = parseFloat(listing.shipping) || 0;
   const netProfit = Math.round((price - costBasis - fees - shipping) * 100) / 100;
   const tracking = trackingNumber?.trim();
+  // A timeout can follow a committed sale. Retry the same immutable request,
+  // including both record IDs and the original timestamp.
+  const previous = previousAttempt?.sale;
+  if (previous && previous.cardId === listing.cardId && previous.listingId === listing.id
+    && previous.platform === listing.platform && previous.salePrice === price
+    && previous.fees === fees && previous.shippingCost === shipping
+    && previous.costBasis === costBasis && (previous.trackingNumber || "") === (tracking || "")
+    && (!soldAt || previous.date === soldAt)) return previousAttempt;
+  soldAt ??= new Date().toISOString();
+  const id = idFactory();
+  const orderId = idFactory();
 
   const sale = {
     id,
+    orderId,
     cardId: listing.cardId,
     cardName: listing.cardName,
-    set: listing.set,
+    cardSet: listing.cardSet ?? listing.set ?? card?.set,
     salePrice: price,
     costBasis,
     platform: listing.platform,
@@ -114,7 +142,7 @@ export function buildManualSaleFulfillment({
   };
 
   const order = {
-    id: idFactory(),
+    id: orderId,
     saleId: id,
     listingId: listing.id,
     itemId: listing.cardId,
@@ -131,4 +159,13 @@ export function buildManualSaleFulfillment({
   };
 
   return { sale, order };
+}
+
+export function hydrateManualSale(hydrateCollections, { sale, order, item, listing }) {
+  hydrateCollections({
+    sales: [sale],
+    orders: [order],
+    catalog: [item],
+    ...(listing ? { listings: [listing] } : {}),
+  }, { merge: true });
 }

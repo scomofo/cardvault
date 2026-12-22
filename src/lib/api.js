@@ -75,6 +75,15 @@ export const itemsAPI = {
 
 // Sales
 export const salesAPI = {
+  recordManual: async ({ sale }) => {
+    const saved = await request("/sales/manual", { method: "POST", body: sale });
+    if (saved?.sale?.id !== sale.id || saved?.order?.id !== sale.orderId ||
+        saved?.sale?.orderId !== sale.orderId || saved?.order?.saleId !== sale.id ||
+        saved?.item?.id !== sale.cardId || (saved?.listing?.id ?? null) !== (sale.listingId ?? null)) {
+      throw new Error("Missing or inconsistent sale confirmation. Retry with the same details.");
+    }
+    return saved;
+  },
   list: () => request("/sales"),
   create: (data) => request("/sales", { method: "POST", body: data }),
   update: (id, data) => request(`/sales/${id}`, { method: "PUT", body: data }),
@@ -92,7 +101,7 @@ export const ordersAPI = {
 // Listings
 export const imagesAPI = {
   read: (id) => request(`/images/${encodeURIComponent(id)}`, { responseType: "blob" }),
-  upload: (id, dataUrl) => request(`/images/${id}`, { method: "POST", body: { dataUrl } }),
+  upload: (id, dataUrl, { onlyIfMissing = false } = {}) => request(`/images/${encodeURIComponent(id)}`, { method: "POST", body: { dataUrl, onlyIfMissing } }),
 };
 
 export const listingsAPI = {
@@ -256,6 +265,12 @@ export const purchasesAPI = {
 
 // Settings
 export const settingsAPI = {
+  aiStatus: () => request("/ai/status"),
+  saveAiKey: (key) => request("/ai/key", { method: "POST", body: { key } }),
+  ebayStatus: () => request("/ebay/status"),
+  saveEbayCredentials: (data) => request("/ebay/credentials", { method: "POST", body: data }),
+  setEbayEnvironment: (sandbox) => request("/ebay/environment", { method: "POST", body: { sandbox } }),
+  disconnectEbay: () => request("/ebay/disconnect", { method: "POST", body: {} }),
   get: () => request("/settings"),
   update: (data) => request("/settings", { method: "PUT", body: data }),
 };
@@ -287,10 +302,8 @@ export const listingTemplatesAPI = {
 // Check if backend is available
 export async function checkBackend() {
   try {
-    const res = await fetch(apiPath("/settings"), {
-      signal: AbortSignal.timeout(2000),
-    });
-    return res.ok;
+    await request("/settings", { timeoutMs: 2_000 });
+    return true;
   } catch {
     return false;
   }

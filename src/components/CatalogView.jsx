@@ -2,6 +2,8 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
 import { condOf, fmtShort, download } from "../lib/utils";
+import { imagesAPI } from "../lib/api";
+import { loadCardPhoto } from "../lib/collectionPhotos";
 import { loadImage, deleteImage, loadString, saveString } from "../lib/storage";
 import { cardEstimate, catalogStatus, catalogReturnFocusId, filterCatalog, summarizeCatalog } from "../lib/catalogState";
 import { genCSV, genEbayCSV, genInsurancePDF } from "../lib/exports";
@@ -11,7 +13,7 @@ import CsvImport from "./CsvImport";
 
 export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   const toast = useToast();
-  const { catalog, setCatalog, sales, setSales, listings, setListings, userName, shipFrom } = useData();
+  const { catalog, setCatalog, sales, setSales, listings, setListings, userName, shipFrom, useServer } = useData();
   const [layout, setLayout] = useState(() => loadString("catalog_layout") === "grid" ? "grid" : "list");
   const [detailId, setDetailId] = useState(null);
   const [detailFrontImg, setDetailFrontImg] = useState(null);
@@ -22,6 +24,7 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   const [catSearch, setCatSearch] = useState("");
   const [thumbs, setThumbs] = useState({});
   const thumbAttempted = useRef(new Set());
+  const photoApi = useServer ? imagesAPI : null;
   const cardButtons = useRef(new Map());
   const returnFocusOrigin = useRef(null);
   const detailIndex = useRef(0);
@@ -58,24 +61,47 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   }, [detailId, filtered]);
 
   useEffect(() => {
-    filtered.forEach((c) => {
-      if (!c.frontImgId || thumbAttempted.current.has(c.frontImgId)) return;
-      thumbAttempted.current.add(c.frontImgId);
-      loadImage(c.frontImgId)
-        .then((img) => { if (img) setThumbs((p) => ({ ...p, [c.frontImgId]: img })); })
-        .catch(() => {}); // A missing local photo must not interrupt browsing.
-    });
-  }, [filtered]);
+    if (detailId) return;
+    let active = true;
+    const attempted = thumbAttempted.current;
+    const load = (id) => {
+      if (!id || attempted.has(id)) return;
+      attempted.add(id);
+      loadCardPhoto(id, loadImage, photoApi)
+        .then((img) => {
+          if (!img) { attempted.delete(id); return; }
+          setThumbs((previous) => ({ ...previous, [id]: img }));
+        })
+        .catch(() => attempted.delete(id));
+    };
+    // A large collection can contain thousands of full-size server photos.
+    // Only fetch fronts as their rows approach the viewport.
+    const observer = typeof IntersectionObserver === "undefined" ? null :
+      new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!active || !entry.isIntersecting) continue;
+          observer.unobserve(entry.target);
+          load(entry.target.dataset.photoId);
+        }
+      }, { rootMargin: "240px" });
+    for (const card of filtered) {
+      if (!card.frontImgId) continue;
+      const node = cardButtons.current.get(card.id);
+      if (observer && node) observer.observe(node);
+      else load(card.frontImgId);
+    }
+    return () => { active = false; observer?.disconnect(); };
+  }, [filtered, photoApi, detailId, layout]);
 
   const frontImgId = detail?.frontImgId;
   const backImgId = detail?.backImgId;
   useEffect(() => {
     setDetailFrontImg(null); setDetailBackImg(null);
     let cancelled = false;
-    if (frontImgId) loadImage(frontImgId).then((img) => { if (!cancelled) setDetailFrontImg(img); }).catch(() => {});
-    if (backImgId) loadImage(backImgId).then((img) => { if (!cancelled) setDetailBackImg(img); }).catch(() => {});
+    if (frontImgId) loadCardPhoto(frontImgId, loadImage, photoApi).then((img) => { if (!cancelled) setDetailFrontImg(img); }).catch(() => {});
+    if (backImgId) loadCardPhoto(backImgId, loadImage, photoApi).then((img) => { if (!cancelled) setDetailBackImg(img); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [detailId, frontImgId, backImgId]);
+  }, [detailId, frontImgId, backImgId, photoApi]);
 
   const handleDetailBack = async (deleteId) => {
     if (deleteId) {
@@ -225,7 +251,7 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
                 const thumb = c.frontImgId ? thumbs[c.frontImgId] : null;
                 return (
                   <li key={c.id}>
-                    <button className="catalog-entry" ref={(node) => {
+                    <button className="catalog-entry" data-photo-id={c.frontImgId} ref={(node) => {
                       if (node) cardButtons.current.set(c.id, node);
                       else cardButtons.current.delete(c.id);
                     }} onClick={() => { detailIndex.current = index; setDetailId(c.id); }}>
@@ -273,9 +299,9 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
             </div>
           </section>
 
-          <CsvImport onImported={() => {}} />
         </>
       )}
+      <CsvImport />
     </div>
   );
 }

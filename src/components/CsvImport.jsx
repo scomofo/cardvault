@@ -3,6 +3,7 @@ import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
 import { itemsAPI } from "../lib/api";
 import { uid } from "../lib/utils";
+import { importInventory } from "../lib/inventoryImport";
 import { parseCardCsv } from "../lib/delimited";
 import { IconUpload, Spinner } from "./Icons";
 
@@ -64,9 +65,10 @@ function buildItem(row, headers, mapping) {
   return item;
 }
 
-export default function CsvImport({ onImported }) {
+export default function CsvImport() {
   const toast = useToast();
-  const { setCatalog, useServer } = useData();
+  const { setCatalog, hydrateCollections, useServer, flushSync } = useData();
+  const [attempt, setAttempt] = useState(null);
   const fileRef = useRef(null);
   const [parsed, setParsed] = useState(null);
   const [mapping, setMapping] = useState({});
@@ -87,31 +89,37 @@ export default function CsvImport({ onImported }) {
   };
 
   const doImport = async () => {
-    if (!parsed) return;
-    const items = parsed.rows
-      .map((row) => buildItem(row, parsed.headers, mapping))
-      .filter((i) => i.name);
-    if (!items.length) { toast.error("No rows with a Name value found"); return; }
-
+    if (!parsed || importing) return;
+    const job = attempt || {
+      items: parsed.rows.map((row) => buildItem(row, parsed.headers, mapping)).filter((i) => i.name),
+      offset: 0,
+    };
+    if (!job.items.length) { toast.error("No rows with a Name value found"); return; }
     setImporting(true);
     try {
       if (useServer) {
-        await itemsAPI.bulkCreate(items);
+        await importInventory(job, itemsAPI, (catalog) => hydrateCollections({ catalog }, { merge: true }));
       } else {
-        const stamped = items.map((i) => ({ ...i, createdAt: new Date().toISOString() }));
+        if (attempt) throw new Error("Reconnect before retrying the server import.");
+        const stamped = job.items.map((i) => ({ ...i, createdAt: new Date().toISOString() }));
         setCatalog((p) => [...stamped, ...p]);
+        if ((await flushSync()).storageError) {
+          toast.error("Device storage is full. Keep this page open and back up your cards.");
+          setParsed(null);
+          return;
+        }
       }
-      toast.success(`Imported ${items.length} cards`);
+      toast.success(`Imported ${job.items.length} ${job.items.length === 1 ? "card" : "cards"}${useServer ? "" : " on this device"}`);
       setParsed(null);
       setMapping({});
-      onImported?.();
+      setAttempt(null);
     } catch (err) {
-      toast.error(`Import failed: ${err.message}`);
-    }
-    setImporting(false);
+      setAttempt({ ...job });
+      toast.error(`Import paused. ${job.offset} of ${job.items.length} confirmed. ${err.message}`);
+    } finally { setImporting(false); }
   };
 
-  const cancel = () => { setParsed(null); setMapping({}); };
+  const cancel = () => { setParsed(null); setMapping({}); setAttempt(null); };
 
   if (!parsed) {
     return (
@@ -145,6 +153,7 @@ export default function CsvImport({ onImported }) {
                   <select
                     className="inp"
                     style={{ fontSize: 11, padding: "2px 4px" }}
+                    disabled={importing || !!attempt}
                     value={mapping[h] || ""}
                     onChange={(e) => setMapping((p) => ({ ...p, [h]: e.target.value }))}
                   >
@@ -181,9 +190,9 @@ export default function CsvImport({ onImported }) {
           disabled={importing || !nameCol}
         >
           {importing ? <Spinner size={12} /> : <IconUpload size={12} />}
-          {" "}Import {parsed.rows.length} rows
+          {attempt ? `Resume import (${attempt.offset} confirmed)` : `Import ${parsed.rows.length} ${parsed.rows.length === 1 ? "row" : "rows"}`}
         </button>
-        <button className="btn btn-ghost btn-sm" onClick={cancel}>Cancel</button>
+        <button className="btn btn-ghost btn-sm" disabled={importing} onClick={cancel}>Cancel</button>
       </div>
     </div>
   );

@@ -3,8 +3,7 @@ import { useToast } from "../components/Toast";
 import { useData } from "../lib/DataContext";
 import { EMPTY_CARD, EMPTY_LISTING } from "../lib/constants";
 import { aiPrice, aiRecognize, aiVisualSearch } from "../lib/ai";
-import { identificationAPI, imagesAPI, itemsAPI, listingsAPI, marketplacesAPI } from "../lib/api";
-import { apiPath } from "../lib/apiBase";
+import { identificationAPI, imagesAPI, itemsAPI, listingsAPI, marketplacesAPI, settingsAPI } from "../lib/api";
 import { analyzeCentering, checkCvHealth } from "../lib/cvApi";
 import {
   applyChannelToListing,
@@ -100,8 +99,7 @@ export function useScanWorkflow() {
 
   useEffect(() => { checkCvHealth().then(setCvOnline); }, []);
   useEffect(() => {
-    fetch(apiPath("/ebay/status"))
-      .then((response) => (response.ok ? response.json() : null))
+    settingsAPI.ebayStatus()
       .then((status) => setEbayConnected(Boolean(status?.connected)))
       .catch(() => setEbayConnected(false));
   }, []);

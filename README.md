@@ -160,7 +160,7 @@ unverified, and batch draft creation never publishes to a marketplace.
 - **Watchlist** — Price target alerts with one-click refresh
 - **Trades** — Log trades, calculate net balance per partner
 - **Export** — CSV, eBay File Exchange bulk upload, printable insurance reports
-- **Backup** — Full JSON backup/restore of all app data
+- **Backup** — JSON backup of collections, profile and card photos. Keep a separate database backup for marketplace and shipping history.
 
 Collection value covers cards still owned. Estimated gain/loss compares only owned
 cards with both a price estimate and a recorded cost; the overview shows how many
@@ -181,7 +181,7 @@ Batch sessions now retain unfinished scans on the same device and save cards wit
 stable retry IDs. Choose the inspected condition explicitly; AI prices remain
 unverified estimates. New listings are drafts until a marketplace confirms them.
 
-Shipping preparation does not buy a label or mark an order shipped. After a real
+Preparing shipping can buy postage when a provider is connected. After a real
 label purchase (or using your own postage), use **Confirm dispatched** only after
 handing the package to the carrier. Check eBay/carrier history before retrying an
 uncertain publish or label purchase. See [the safety notes](docs/Selling-Workflow-Safety.md)
@@ -192,7 +192,7 @@ for setup, supported policies and the sandbox acceptance checklist.
 
 ### Reviewed batch publication
 
-Open **Sell → Check and publish saved drafts** to load eBay Canada business
+Open **Batch → Check and publish saved drafts** to load eBay Canada business
 policies, check up to 25 raw sports-card fixed-price drafts, review the exact
 definitions and explicitly approve publication. Checking uploads photos and
 validates but does not list anything. Results and unfinished approvals persist on

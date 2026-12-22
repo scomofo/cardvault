@@ -1,6 +1,6 @@
 import { Spinner } from "./Icons";
 
-export default function OrderShippingActions({ order, busy, onPrepare, onDispatch }) {
+export default function OrderShippingActions({ order, grouped, busy, onPrepare, onDispatch }) {
   const fulfillment = order.fulfillmentStatus || order.fulfillment_status;
   const payment = order.paymentStatus || order.payment_status;
   const label = order.labelStatus || order.label_status;
@@ -11,11 +11,13 @@ export default function OrderShippingActions({ order, busy, onPrepare, onDispatc
     if (rawUrl && ["http:", "https:"].includes(parsed.protocol)) labelUrl = parsed.href;
   } catch { /* Unusable provider URL; never execute it. */ }
   if (["shipped", "delivered"].includes(fulfillment)) return null;
-  if (payment !== "paid") return <div className="text-xs text-dim mt-8">Awaiting payment — shipping is not available yet.</div>;
+  if (payment !== "paid") return <div className="text-xs text-dim mt-8">
+    {["pending", "awaiting_payment"].includes(payment) ? "Awaiting payment. Shipping is on hold." : "Shipping is on hold. Review the order with the marketplace."}
+  </div>;
   const needsReview = ["failed", "purchase_unknown", "purchasing"].includes(label);
   return (
     <div className="mt-8">
-      {order.storageLocation && <div className="text-xs fw-700 mb-8">Pick from: {order.storageLocation}</div>}
+      {!grouped && order.storageLocation && <div className="text-xs fw-700 mb-8">Pick from: {order.storageLocation}</div>}
       {needsReview && <p className="text-xs text-red">Check the provider’s purchase history before retrying. A timeout may still have resulted in a charge.</p>}
       <div className="flex gap-8 flex-wrap">
         {label === "purchased" && labelUrl && <a className="btn btn-outline btn-sm" href={labelUrl} target="_blank" rel="noopener noreferrer">Open purchased label</a>}

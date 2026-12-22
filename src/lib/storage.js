@@ -125,17 +125,17 @@ export async function exportAllImages() {
   });
 }
 
-export async function importAllImages(images = {}) {
+export async function importAllImages(images = {}, { replace = true } = {}) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IMG_STORE, "readwrite");
     const store = tx.objectStore(IMG_STORE);
-    store.clear();
+    if (replace) store.clear();
     Object.entries(images).forEach(([id, dataUrl]) => {
       if (id && dataUrl) store.put(dataUrl, id);
     });
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Image restore aborted"));
   });
 }
 

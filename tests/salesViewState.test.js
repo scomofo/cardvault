@@ -8,7 +8,7 @@ import {
   summarizeMarketplaceSyncResults,
 } from "../src/lib/salesViewState.js";
 
-test("loadServerSalesState normalizes each collection independently", async () => {
+test("loadServerSalesState omits unavailable collections and reports each failed read", async () => {
   const state = await loadServerSalesState({
     actionQueueAPI: {
       list: async () => [{ subjectId: "queue-1" }],
@@ -32,10 +32,28 @@ test("loadServerSalesState normalizes each collection independently", async () =
   assert.deepEqual(state, {
     actionQueue: [{ subjectId: "queue-1" }],
     orders: [{ id: "order-1" }],
-    listings: [],
-    sales: [],
+    failed: ["listings", "sales"],
     catalog: [{ id: "item-1" }],
   });
+});
+
+test("Sales reads distinguish a valid empty list from failed reads and malformed records", async () => {
+  const keys = ["catalog", "orders", "listings", "sales"];
+  for (const key of keys) {
+    const apis = Object.fromEntries(["actionQueue", "items", "orders", "listings", "sales"]
+      .map((name) => [name + "API", { list: async () => [] }]));
+    const api = apis[(key === "catalog" ? "items" : key) + "API"];
+    for (const bad of [null, {}, [null], [{ id: "same" }, { id: "same" }], new Error("timeout")]) {
+      api.list = async () => { if (bad instanceof Error) throw bad; return bad; };
+      const state = await loadServerSalesState(apis);
+      assert.deepEqual(state.failed, [key]);
+      assert.equal(key in state, false);
+    }
+    api.list = async () => [];
+    const state = await loadServerSalesState(apis);
+    assert.deepEqual(state.failed, []);
+    assert.deepEqual(state[key], []);
+  }
 });
 
 test("summarizeMarketplaceSyncResults reports sold listings with created orders", () => {
