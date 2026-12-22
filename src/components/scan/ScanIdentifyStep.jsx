@@ -40,6 +40,8 @@ const CONFIDENCE_STYLE = {
 
 export default function ScanIdentifyStep({
   backImg,
+  canPrice,
+  canIdentify,
   cvResult,
   frontImg,
   onContinue,
@@ -126,19 +128,24 @@ export default function ScanIdentifyStep({
           </div>
         )}
 
+        <p className="text-xs text-dim mb-8">
+          {canPrice
+            ? "Optional AI pricing uses Anthropic when you search. Continue to review without requesting a price."
+            : "Optional AI pricing requires Anthropic. You can continue and enter your own price."}
+        </p>
         <div className="flex gap-8 mb-10">
           <input
             className="inp"
             placeholder="Card name or search..."
             value={searchQ}
             onChange={(event) => onSearchQChange(event.target.value)}
-            onKeyDown={(event) => event.key === "Enter" && onSearch()}
+            onKeyDown={(event) => event.key === "Enter" && canPrice && !busy && onSearch()}
           />
-          <button className="btn btn-primary" onClick={onSearch} disabled={searching}>
+          <button className="btn btn-primary" aria-label="Search prices with Anthropic" onClick={onSearch} disabled={busy || !canPrice}>
             {searching ? <Spinner size={14} /> : <IconSearch size={16} />}
           </button>
           {frontImg && (
-            <button className="btn btn-outline" onClick={onRecognize} disabled={recognizing}>
+            <button className="btn btn-outline" aria-label="ID Only" onClick={onRecognize} disabled={busy || !canIdentify}>
               {recognizing ? <Spinner size={14} /> : <IconZap size={16} />}
             </button>
           )}

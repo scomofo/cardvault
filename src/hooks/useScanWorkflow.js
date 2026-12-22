@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useToast } from "../components/Toast";
 import { useData } from "../lib/DataContext";
 import { EMPTY_CARD, EMPTY_LISTING } from "../lib/constants";
-import { aiPrice, aiRecognize, aiVisualSearch } from "../lib/ai";
+import { identifyFromPhotos } from "../lib/identifyFromPhotos";
+import { aiPrice, aiVisualSearch } from "../lib/ai";
+import { useAutoIdentify } from "./useAutoIdentify";
+import { applyScanIdentity, createScanIdentifier } from "./scanIdentification";
 import { identificationAPI, imagesAPI, itemsAPI, listingsAPI, marketplacesAPI, settingsAPI } from "../lib/api";
 import { analyzeCentering, checkCvHealth } from "../lib/cvApi";
 import {
@@ -65,6 +68,19 @@ export function useScanWorkflow() {
   const toast = useToast();
   const { catalog, setCatalog, setListings, useServer } = useData();
   const [step, setStep] = useState(0);
+  const { enabled, provider, available, anthropicAvailable } = useAutoIdentify();
+  const autoProvider = enabled ? provider : null;
+  const [autoResult, setAutoResult] = useState(null);
+  const [identified, setIdentified] = useState(false);
+  const referenceCards = useRef(catalog);
+  referenceCards.current = catalog;
+  const [identifier] = useState(() => createScanIdentifier(
+    (front, back, options) => identifyFromPhotos(front, back, options, referenceCards.current), (result) => {
+    setAutoResult(result);
+    if (result?.suggestion) setIdentified(true);
+  }));
+  const editedFields = useRef(new Set());
+  const manualRequest = useRef(null);
   const [frontImg, setFrontImg] = useState(null);
   const [backImg, setBackImg] = useState(null);
   const [card, setCard] = useState({ ...EMPTY_CARD });
@@ -97,6 +113,26 @@ export function useScanWorkflow() {
   const [identificationResult, setIdentificationResult] = useState(null);
   const [matchConfidence, setMatchConfidence] = useState(null);
 
+  useLayoutEffect(() => {
+    identifier.configure(autoProvider, step === 0);
+    if (manualRequest.current) {
+      manualRequest.current.abort();
+      manualRequest.current = null;
+      setRecognizing(false);
+      setStatus("");
+    }
+  }, [identifier, autoProvider, step]);
+  useLayoutEffect(() => () => {
+    identifier.reset();
+    manualRequest.current?.abort();
+  }, [identifier]);
+  useLayoutEffect(() => {
+    manualRequest.current?.abort();
+    manualRequest.current = null;
+    setRecognizing(false);
+    setIdentified(false);
+  }, [provider, enabled, available]);
+
   useEffect(() => { checkCvHealth().then(setCvOnline); }, []);
   useEffect(() => {
     settingsAPI.ebayStatus()
@@ -105,9 +141,10 @@ export function useScanWorkflow() {
   }, []);
   const publishTarget = getPublishTarget(listing.platform, { useServer, ebayConnected });
 
-  async function processCapturedImage(dataUrl, side) {
+  async function processCapturedImage(dataUrl, side, isCurrent) {
     if (!dataUrl) return null;
     const { width, height } = await readImageDimensions(dataUrl);
+    if (!isCurrent() || !width || !height) return null;
     const shortEdge = Math.min(width, height);
     if (shortEdge && shortEdge < MIN_CAPTURE_SHORT_EDGE) {
       toast.error(`${side} photo is low-res (${shortEdge}px) — move closer or use a better camera`);
@@ -115,6 +152,7 @@ export function useScanWorkflow() {
     if (!cvOnline) return dataUrl;
     try {
       const analysis = await analyzeCentering(dataUrl);
+      if (!isCurrent()) return null;
       if (!analysis || !analysis.card_detected) {
         toast.error(`Couldn't detect card edges in ${side} photo — try a darker background`);
         return dataUrl;
@@ -128,20 +166,38 @@ export function useScanWorkflow() {
     } catch { return dataUrl; }
   }
 
+  function changePhoto(side, dataUrl) {
+    manualRequest.current?.abort();
+    manualRequest.current = null;
+    // A retake invalidates generated details and pricing, including a
+    // previously accepted suggestion. Preserve the user's own edits.
+    const edits = new Set(editedFields.current);
+    setCard((previous) => applyScanIdentity(previous, {}, edits));
+    setResults([]); setPriceHistory([]); setPriceEst({ low: "", mid: "", high: "" });
+    setVisualSearchResult(null);
+    setIdentified(false);
+    setRecognizing(false);
+    setVisualSearching(false);
+    setSearching(false);
+    setMatchConfidence(null);
+    setStatus("");
+    return identifier.begin(side, dataUrl ? autoProvider : null);
+  }
+
   async function captureFrontImg(dataUrl) {
     frontCaptureRef.current += 1;
     const captureId = frontCaptureRef.current;
-    if (!dataUrl) {
-      setFrontImg(null); setCvResult(null); setDuplicateWarning(null);
-      return;
-    }
+    const finish = changePhoto("front", dataUrl);
+    setCvAnalyzing(false); setCvResult(null); setDuplicateWarning(null);
     setFrontImg(dataUrl);
-    const processed = await processCapturedImage(dataUrl, "front");
+    if (!dataUrl) return;
+    const processed = await processCapturedImage(dataUrl, "front", () => captureId === frontCaptureRef.current);
     if (captureId !== frontCaptureRef.current) return;
     if (processed && processed !== dataUrl) setFrontImg(processed);
     const phash = await computeDHash(processed || dataUrl);
     if (captureId !== frontCaptureRef.current) return;
     setDuplicateWarning(findLikelyDuplicate(catalog, phash));
+    void finish(processed);
   }
 
   function dismissDuplicateWarning() {
@@ -161,7 +217,10 @@ export function useScanWorkflow() {
     } catch { /* learning is non-critical; still fix the item locally */ }
     const patch = catalogCardToItemPatch(candidate.card);
     setCatalog((previous) => previous.map((item) => item.id === result.itemId ? { ...item, ...patch } : item));
-    if (scanItemRef.current === result.itemId) setCard((previous) => ({ ...previous, ...patch }));
+    if (scanItemRef.current === result.itemId) {
+      Object.keys(patch).forEach((field) => editedFields.current.add(field));
+      setCard((previous) => ({ ...previous, ...patch }));
+    }
     toast.success(`Corrected to ${describeCatalogCard(candidate.card)?.label || "selected card"}`);
     dismissIdentificationResult();
   }
@@ -169,18 +228,42 @@ export function useScanWorkflow() {
   async function captureBackImg(dataUrl) {
     backCaptureRef.current += 1;
     const captureId = backCaptureRef.current;
-    if (!dataUrl) { setBackImg(null); return; }
+    const finish = changePhoto("back", dataUrl);
     setBackImg(dataUrl);
-    const processed = await processCapturedImage(dataUrl, "back");
+    if (!dataUrl) return;
+    const processed = await processCapturedImage(dataUrl, "back", () => captureId === backCaptureRef.current);
     if (captureId !== backCaptureRef.current) return;
     if (processed && processed !== dataUrl) setBackImg(processed);
+    void finish(processed);
+  }
+
+  function editCard(field, value) {
+    editedFields.current.add(field);
+    setCard((previous) => ({ ...previous, [field]: value }));
+  }
+
+  function applyIdentity(response, fillOnly) {
+    const edits = new Set(editedFields.current);
+    const next = applyScanIdentity(card, response, edits, fillOnly);
+    setCard((previous) => applyScanIdentity(previous, response, edits, fillOnly));
+    setSearchQ([next.name, next.set, next.number && `#${next.number}`].filter(Boolean).join(" "));
+    setMatchConfidence(response.confidence || null);
+    setIdentified(true);
+  }
+
+  function applySuggestion() {
+    if (!enabled || !autoResult?.suggestion) return;
+    applyIdentity(autoResult.suggestion, false);
+    setStep(2);
   }
 
   async function doCvAnalyze() {
     if (!frontImg) return;
+    const capture = frontCaptureRef.current;
     setCvAnalyzing(true);
     setStatus("CV analyzing…");
     const result = await analyzeCentering(frontImg);
+    if (capture !== frontCaptureRef.current) return;
     if (result?.card_detected) {
       setCvResult(result);
       setStatus(`CV: ${result.centering.lr} L/R, ${result.centering.tb} T/B (${result.processing_ms}ms)`);
@@ -192,23 +275,19 @@ export function useScanWorkflow() {
   }
 
   async function doVisualSearch() {
-    if (!frontImg) return;
+    if (!frontImg || !anthropicAvailable || visualSearching || autoResult?.loading) return;
+    const front = frontCaptureRef.current, back = backCaptureRef.current;
+    setAutoResult(null);
     setVisualSearching(true);
     setStatus("Visual search… identifying + pricing from photo");
-    const response = await aiVisualSearch(frontImg);
+    const response = await aiVisualSearch(frontImg, backImg);
+    if (front !== frontCaptureRef.current || back !== backCaptureRef.current) return;
     if (response?.name) {
       setVisualSearchResult(response);
-      setCard((previous) => ({
-        ...previous, name: previous.name || response.name, set: previous.set || response.set,
-        year: previous.year || response.year, number: previous.number || response.number,
-        rarity: previous.rarity || response.rarity, parallel: previous.parallel || response.parallel || "",
-        type: response.type || previous.type,
-      }));
-      setSearchQ([response.name, response.set, response.number && `#${response.number}`].filter(Boolean).join(" "));
+      applyIdentity(response, true);
       if (response.results?.length > 0) setResults(response.results);
       if (response.priceEstimate) setPriceEst({ ...response.priceEstimate, evidence: "ai_estimate_unverified", results: response.results || [] });
       if (response.priceHistory?.length > 0) setPriceHistory(response.priceHistory);
-      setMatchConfidence(response.confidence || null);
       setStatus(`✓ ${response.name} - ${response.results?.length || 0} source results; AI estimate, verify before listing (${response.confidence})`);
       setStep(1);
     } else {
@@ -219,19 +298,18 @@ export function useScanWorkflow() {
   }
 
   async function doSearch() {
-    if (!searchQ.trim()) return;
+    if (!anthropicAvailable || !searchQ.trim() || searching || recognizing) return;
+    const front = frontCaptureRef.current, back = backCaptureRef.current;
     setSearching(true); setResults([]); setStatus("Searching…");
     const data = await aiPrice(searchQ);
+    if (front !== frontCaptureRef.current || back !== backCaptureRef.current) return;
     if (data) {
       setResults(data.results || []);
       setPriceEst({ ...(data.priceEstimate || {}), evidence: "ai_estimate_unverified", results: data.results || [] });
       setPriceHistory(data.priceHistory || []);
       if (data.cardInfo) {
-        setCard((previous) => ({
-          ...previous, name: previous.name || data.cardName || "", set: previous.set || data.cardInfo.set || "",
-          year: previous.year || data.cardInfo.year || "", number: previous.number || data.cardInfo.number || "",
-          rarity: previous.rarity || data.cardInfo.rarity || "", type: data.cardInfo.type || previous.type,
-        }));
+        const edits = new Set(editedFields.current);
+        setCard((previous) => applyScanIdentity(previous, { ...data.cardInfo, name: data.cardName }, edits, true));
       }
       setStatus(`${(data.results || []).length} source results — AI estimate, verify before listing`);
     } else { setStatus("Search failed"); toast.error("Price search failed"); }
@@ -239,21 +317,27 @@ export function useScanWorkflow() {
   }
 
   async function doRecognize() {
-    if (!frontImg) return;
+    if (!frontImg || !available || identified || recognizing || manualRequest.current || autoResult?.loading || autoResult?.suggestion) return;
+    const request = new AbortController();
+    manualRequest.current = request;
     setRecognizing(true); setStatus("Identifying…");
-    const response = await aiRecognize(frontImg);
-    if (response?.name) {
-      setCard((previous) => ({
-        ...previous, name: previous.name || response.name, set: previous.set || response.set,
-        year: previous.year || response.year, number: previous.number || response.number,
-        rarity: previous.rarity || response.rarity, parallel: previous.parallel || response.parallel || "",
-        type: response.type || previous.type,
-      }));
-      setSearchQ([response.name, response.set, response.number && `#${response.number}`].filter(Boolean).join(" "));
-      setMatchConfidence(response.confidence || null);
+    try {
+      const response = await identifyFromPhotos(frontImg, backImg, { provider, signal: request.signal }, catalog);
+      if (request.signal.aborted) return;
+      applyIdentity(response, true);
       setStatus(`✓ ${response.name} (${response.confidence})`);
-    } else { setMatchConfidence(null); setStatus("Couldn't ID - enter manually"); toast.error("Card recognition failed"); }
-    setRecognizing(false);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      setMatchConfidence(null);
+      setStatus("Couldn’t identify the card. Enter details manually.");
+      toast.error(error.message || "Card recognition failed");
+    } finally {
+      if (manualRequest.current === request) {
+        manualRequest.current = null;
+        setRecognizing(false);
+      }
+    }
+    setStep(1);
   }
 
   async function saveCard() {
@@ -319,6 +403,12 @@ export function useScanWorkflow() {
   }
 
   function reset() {
+    identifier.reset();
+    manualRequest.current?.abort();
+    manualRequest.current = null;
+    setIdentified(false); setRecognizing(false); setSearching(false);
+    setAutoResult(null);
+    editedFields.current.clear();
     frontCaptureRef.current += 1;
     backCaptureRef.current += 1;
     setStep(0); setFrontImg(null); setBackImg(null); setCard({ ...EMPTY_CARD });
@@ -385,15 +475,13 @@ export function useScanWorkflow() {
     } finally { listingSubmissionRef.current = false; setPublishing(false); }
   }
 
-  function clearFrontImg(value) { if (!value) frontCaptureRef.current += 1; setFrontImg(value); }
-  function clearBackImg(value) { if (!value) backCaptureRef.current += 1; setBackImg(value); }
-
   return {
     actions: {
       copyListing, doCvAnalyze, doRecognize, doSearch, doVisualSearch, prepareListing, reset,
       saveAndList, saveCard, captureFrontImg, captureBackImg, applyIdentificationCorrection,
-      dismissDuplicateWarning, dismissIdentificationResult, setBackImg: clearBackImg,
-      setCard, setFrontImg: clearFrontImg, setGradingData, setListing, setSearchQ,
+      dismissDuplicateWarning, dismissIdentificationResult,
+      editCard, applySuggestion, dismissSuggestion: () => setAutoResult(null),
+      setGradingData, setListing, setSearchQ,
       setShowCvOverlay, setShowGrading, setStep,
       confirmIdentification: async (itemId, resultId) => {
         try {
@@ -413,7 +501,7 @@ export function useScanWorkflow() {
       gradingData, listing, priceEst, priceHistory, publishing, publishTarget,
       recognizing, results, saving, searchQ, searching, showCvOverlay,
       showGrading, status, step, visualSearching, identificationResult,
-      matchConfidence,
+      matchConfidence, autoResult, identified, available: available && (provider !== "local" || !!backImg), anthropicAvailable,
     },
   };
 }

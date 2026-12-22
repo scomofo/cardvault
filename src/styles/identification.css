@@ -1,0 +1,25 @@
+.auto-id.card { margin-bottom: 12px; padding: 12px 16px; }
+.auto-id:has(input:checked:not(:disabled)) { border-color: var(--acc-brd); }
+.auto-id-controls, .auto-id-controls label, .match-header {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+}
+.auto-id-controls, .match-header { justify-content: space-between; }
+.auto-id-controls label { font-size: .9rem; font-weight: 700; cursor: pointer; min-height: 32px; }
+.auto-id-controls .inp { width: auto; max-width: 100%; min-height: 36px; margin: 0; font-size: .875rem; }
+.auto-id-controls input { width: 20px; height: 20px; accent-color: var(--acc-solid); }
+.auto-id p, .match-summary p, .api-choice p, .reference-lists p { font-size: .82rem; line-height: 1.5; color: var(--tx2); margin: 4px 0 0; }
+.auto-id p[role=alert] { color: var(--red); }
+.api-choice { padding: 14px 0; border-top: 1px solid var(--brd); }
+.api-choice:last-child { padding-bottom: 0; }
+.api-choice .inp { padding-right: 40px; }
+.api-choice .flex-1 { min-width: 0; }
+.match-summary { margin: 10px 0; padding: 10px 14px; background: var(--s2); border-radius: 8px; overflow-wrap: anywhere; }
+.match-summary strong { font-size: .875rem; color: var(--acc2); }
+.match-summary.check strong { color: var(--orange); }
+.reference-lists { font-size: .875rem; overflow-wrap: anywhere; }
+.reference-lists summary { cursor: pointer; padding-top: 14px; font-weight: 700; }
+.reference-lists fieldset { min-width: 0; display: grid; gap: 10px; border: none; padding: 0; }
+.reference-lists input { margin-top: 5px; }
+.reference-lists ul { margin: 0; padding-left: 18px; }
+.reference-lists .match-header { margin-top: 12px; border-bottom: 1px solid var(--brd); }
+.capture-progress small { display: block; margin-top: 4px; overflow-wrap: anywhere; }

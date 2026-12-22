@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useData } from "../lib/DataContext";
 import { useToast } from "../components/Toast";
 import { useFeeModels } from "./useFeeModels";
@@ -7,7 +7,11 @@ import { newDraftEntry, inventoryBlockedReason, applyDraftIdentification, draftR
 import { saveDraftSelection } from "../lib/batchDraftSave";
 import { loadImage, saveImage, loadData, saveData } from "../lib/storage";
 import { prepareImageForAi } from "../lib/imageForAi";
+import { identifyFromPhotos } from "../lib/identifyFromPhotos";
 import { aiVisualSearch } from "../lib/ai";
+import { useAutoIdentify } from "./useAutoIdentify";
+import { createIdentificationQueue, needsIdentification } from "../lib/identificationQueue";
+import { editIdentityField, replaceEntryPhoto } from "../lib/cardIdentification";
 import { imagesAPI, itemsAPI, listingsAPI } from "../lib/api";
 import { mapPool } from "../lib/pool";
 
@@ -24,19 +28,44 @@ const mergeRecord = (records, record) => [record, ...records.filter((item) => it
 export function useBatchDraft() {
   const data = useData(), toast = useToast();
   const { getFeeRate } = useFeeModels(data.useServer);
-  const current = useRef({ data, toast, feeRate: getFeeRate("ebay") });
-  current.current = { data, toast, feeRate: getFeeRate("ebay") };
+  const auto = useAutoIdentify();
+  const current = useRef(null);
+  const [queue] = useState(() => createIdentificationQueue({ store, readImage: loadImage,
+    identify(front, back, options) {
+      const reviewed = store.getSnapshot().session.entries.filter((row) => row.identityConfirmed).map((row) => row.card);
+      return identifyFromPhotos(front, back, options, [...current.current.data.catalog, ...reviewed]);
+    },
+  }));
+  const recognition = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot);
+  current.current = { data, toast, feeRate: getFeeRate("ebay"), auto };
+  const active = useRef(false);
+  const runId = useRef(0);
+  const stopIdentifying = useCallback(() => { runId.current++; queue.cancel(); }, [queue]);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; stopIdentifying(); };
+  }, [stopIdentifying, auto.enabled, auto.available, auto.provider]);
+  function autoQueue(entry) {
+    const latest = current.current.auto;
+    if (active.current && auto.enabled && latest.enabled && auto.provider === latest.provider) {
+      queue.add([entry], auto.provider, true);
+    }
+  }
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [identifyProgress, setIdentifyProgress] = useState(null);
   useEffect(() => { store.init().catch(() => {}); }, []);
   const report = (promise) => promise.catch((error) => { current.current.toast.error(error.message); return false; });
   const edit = (transform) => store.getSnapshot().busy ? Promise.resolve(false) : report(store.mutate(transform));
-  const patch = (id, updates) => edit((session) => ({ ...session, entries: session.entries.map((entry) => {
-    if (entry.id !== id || entry.stage === "saved") return entry;
-    return { ...entry, ...updates, error: null };
-  }) }));
+  const patch = (id, updates) => {
+    if (updates.identityConfirmed) queue.cancel(id);
+    return edit((session) => ({ ...session, entries: session.entries.map((entry) => {
+      if (entry.id !== id || entry.stage === "saved") return entry;
+      return { ...entry, ...updates, error: null,
+        ...(Object.hasOwn(updates, "price") ? { estimatedPrice: null, priceEdited: true } : {}) };
+    }) }));
+  };
 
-  async function addCapture({ front, back }) {
+  async function addCapture({ front, back, allowAuto = true }, intake = runId.current) {
     const entry = newDraftEntry({ id: crypto.randomUUID(), defaults: store.getSnapshot().session.defaults });
     if (!front) throw new Error("Add a front photo");
     for (const [side, image] of [["front", front], ["back", back]]) {
@@ -47,6 +76,7 @@ export function useBatchDraft() {
     }
     entry.selected = true;
     await store.mutate((session) => ({ ...session, entries: [...session.entries, entry] }));
+    if (back && allowAuto && intake === runId.current) autoQueue(entry);
     return true;
   }
 
@@ -90,14 +120,15 @@ export function useBatchDraft() {
   }
 
   return {
-    ...snapshot, data, feeRate: getFeeRate("ebay"), patch, identifyProgress,
-    reload: () => report(store.reload()),
+    ...snapshot, data, auto, recognition, stopIdentifying, feeRate: getFeeRate("ebay"), patch, identifyProgress,
+    reload: () => { queue.cancel(); return report(store.reload()); },
     capture: (images) => report(store.run("Saving photos", () => addCapture(images))),
     importPhotos: (files, paired) => report(store.run("Importing photos", async () => {
+      const intake = runId.current;
       if (paired && files.length % 2) throw new Error("Front/back pairs require an even number of photos in front, back order");
       if (files.some((file) => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8 * 1024 * 1024)) throw new Error("Use JPEG, PNG or WebP photos up to 8 MB each");
       for (let index = 0; index < files.length; index += paired ? 2 : 1) {
-        await addCapture({ front: await fileData(files[index]), back: paired ? await fileData(files[index + 1]) : null });
+        await addCapture({ front: await fileData(files[index]), back: paired ? await fileData(files[index + 1]) : null }, intake);
       }
       current.current.toast.success("Photos saved in your selling batch");
     })),
@@ -111,10 +142,9 @@ export function useBatchDraft() {
       }
       return { ...session, entries };
     }),
-    updateCard: (entry, field, value) => edit((session) => ({ ...session, entries: session.entries.map((row) => row.id === entry.id && row.stage !== "saved" && row.source !== "inventory" ? {
-      ...row, card: { ...row.card, [field]: value }, error: null,
-      ...(field === "condition" ? { conditionConfirmed: false } : { identityConfirmed: false }),
-    } : row) })),
+    updateCard: (entry, field, value) => edit((session) => ({ ...session,
+      entries: session.entries.map((row) => row.id === entry.id ? editIdentityField(row, field, value) : row),
+    })),
     replacePhoto: (entry, side, image) => report(store.run("Saving photo", async () => {
       if (entry.source === "inventory") throw new Error("Edit inventory photos in Collection, then select the card again");
       const imageId = `img_${entry.itemId}_${side}_${crypto.randomUUID().slice(0, 8)}`;
@@ -123,25 +153,38 @@ export function useBatchDraft() {
         image = await fileData(image);
       }
       await saveImage(imageId, await prepareImageForAi(image));
-      await store.mutate((session) => ({ ...session, entries: session.entries.map((row) => row.id === entry.id ? { ...row, [`${side}ImgId`]: imageId, identityConfirmed: false, conditionConfirmed: false } : row) }));
+      queue.cancel(entry.id);
+      const updated = await store.mutate((session) => ({ ...session, entries: session.entries.map((row) =>
+        row.id === entry.id ? replaceEntryPhoto(row, side, imageId) : row) }));
+      const changed = updated.entries.find((row) => row.id === entry.id);
+      if (changed) autoQueue(changed);
     })),
+    identifyOnly: (id) => {
+      if (!auto.available || store.getSnapshot().busy) return;
+      const work = store.getSnapshot().session.entries.filter((row) =>
+        (auto.provider !== "local" || row.backImgId) && (id ? row.id === id : row.selected && needsIdentification(row)));
+      queue.add(work, auto.provider);
+    },
     identify: (id) => report(store.run("Identifying selected photos", async () => {
-      const work = store.getSnapshot().session.entries.filter((entry) => entry.stage !== "saved" && entry.source === "photo" && (id ? entry.id === id : entry.selected && !entry.card.name));
+      if (!auto.anthropicAvailable || queue.getSnapshot().pending) return;
+      const work = store.getSnapshot().session.entries.filter((entry) => entry.stage !== "saved" && entry.source === "photo" &&
+        entry.frontImgId && (id ? entry.id === id : entry.selected && !entry.price && !entry.priceEdited && !entry.card.priceEstimate?.mid));
       setIdentifyProgress({ done: 0, total: work.length });
       try {
         const outcomes = await mapPool(work, IDENTIFY_CONCURRENCY, async (entry) => {
-          const image = await loadImage(entry.frontImgId);
-          if (!image) throw new Error("Front photo unavailable; add it again");
-          const response = await aiVisualSearch(image);
-          setIdentifyProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
-          return response;
+          try {
+            const [front, back] = await Promise.all([loadImage(entry.frontImgId), loadImage(entry.backImgId)]);
+            if (!front || (entry.backImgId && !back)) throw new Error("Photo unavailable. Add it again.");
+            return await aiVisualSearch(front, back);
+          } finally {
+            setIdentifyProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
+          }
         });
         if (store.getSnapshot().error) {
           const failure = outcomes.find((outcome) => !outcome.ok);
           throw failure ? failure.error : new Error(store.getSnapshot().error);
         }
-        // One batched session write: each mutate rewrites the whole session to
-        // localStorage, so N per-entry writes made identify O(n^2) on big batches.
+        // Commit the results of this manual pricing run in a single batch revision.
         const outcomeById = new Map(work.map((entry, index) => [entry.id, outcomes[index]]));
         await store.mutate((session) => ({ ...session, entries: session.entries.map((row) => {
           const outcome = outcomeById.get(row.id);
@@ -163,7 +206,10 @@ export function useBatchDraft() {
     }),
     inspectSelected: (condition) => edit((session) => ({ ...session, entries: session.entries.map((entry) => entry.selected && entry.stage !== "saved" && entry.source === "photo" ? { ...entry, card: { ...entry.card, condition }, conditionConfirmed: Boolean(condition) } : entry) })),
     selectAll: (selected) => edit((session) => ({ ...session, entries: session.entries.map((entry) => entry.stage === "saved" ? entry : { ...entry, selected }) })),
-    remove: (id) => edit((session) => ({ ...session, entries: session.entries.filter((entry) => entry.id !== id) })),
+    remove: (id) => {
+      queue.cancel(id);
+      return edit((session) => ({ ...session, entries: session.entries.filter((entry) => entry.id !== id) }));
+    },
     clearFinished: () => edit((session) => ({ ...session, entries: session.entries.filter((entry) => entry.stage !== "saved") })),
     saveSelected: () => report(store.run("Saving reviewed drafts", async () => {
       const session = store.getSnapshot().session;

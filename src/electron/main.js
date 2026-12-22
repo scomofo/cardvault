@@ -310,7 +310,7 @@ async function maybeShowOnboarding() {
     if (data?.configured) return;
     if (window.isDestroyed() || mainWindow !== window) return;
     window.webContents.send("cardvault:open-settings");
-    notify("Welcome to CardVault", "Add your Anthropic API key in Settings to enable card recognition and pricing.");
+    notify("Welcome to CardVault", "Add an OpenAI or Anthropic API key in Settings to identify card photos.");
   } catch {
     // server may still be warming up; skip onboarding silently
   }

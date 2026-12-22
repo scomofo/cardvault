@@ -30,12 +30,15 @@ export default function ScanDetailsStep({
             ["Card #", "number"],
             ["Rarity", "rarity"],
             ["Parallel", "parallel"],
+            ["Sport", "sport"],
+            ["Manufacturer", "manufacturer"],
+            ["Team", "team"],
           ].map(([label, key]) => (
             <label key={key} className="fld">
               <span className="lbl">{label}</span>
               <input
                 className="inp"
-                value={card[key]}
+                value={card[key] ?? ""}
                 onChange={(event) => onCardChange(key, event.target.value)}
               />
             </label>

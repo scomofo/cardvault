@@ -43,6 +43,16 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    build: {
+      rollupOptions: {
+        output: {
+          // Tesseract constructs the language filename itself. Hash the
+          // directory so the browser still picks up new trained data.
+          assetFileNames: ({ names }) => names.includes("eng.traineddata.gz")
+            ? "assets/ocr-[hash]/eng.traineddata.gz" : "assets/[name]-[hash][extname]",
+        },
+      },
+    },
     server: {
       port: 3000,
       strictPort: true,

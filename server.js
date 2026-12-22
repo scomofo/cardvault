@@ -7,9 +7,10 @@ import { resolve as pathResolve } from "node:path";
 import { initDB, get as dbGet, run as dbRun } from "./src/server/database.js";
 import { seedReferenceData } from "./src/server/seed.js";
 import { registerRoutes } from "./src/server/routes/index.js";
-import { authCheck, enforceTrustedHostAndOrigin, requireProtectedConfigWrite } from "./src/server/auth.js";
+import { authCheck, enforceTrustedHostAndOrigin, requireProtectedConfigWrite, requireSession } from "./src/server/auth.js";
 import { getTrustedDevHosts, isAllowedDevOrigin } from "./src/server/networkTrust.js";
-import { getAnthropicApiKey, normalizeAnthropicApiKey } from "./src/server/runtimeConfig.js";
+import { normalizeAiKey } from "./src/server/runtimeConfig.js";
+import { identifyCard } from "./src/server/integrations/ai/cardVision.js";
 
 config({ path: process.env.CARDVAULT_ENV_FILE || undefined });
 
@@ -21,32 +22,33 @@ const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || "127.0.0.1";
 const CV_SERVICE_URL = (process.env.CV_SERVICE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
-let anthropicKey = getAnthropicApiKey();
-
 // Initialize database and seed reference data
 initDB();
 seedReferenceData();
 
-// Load persisted API key from settings table (survives restarts)
-if (!anthropicKey) {
-  try {
-    const row = dbGet("SELECT value FROM settings WHERE key = ?", ["anthropic_api_key"]);
-    const persistedKey = normalizeAnthropicApiKey(row?.value);
-    if (persistedKey) {
-      anthropicKey = persistedKey;
-      console.log("Loaded API key from database");
-    }
-  } catch {
-    // settings table may not exist yet on first run
-  }
+function getProviderKey(provider, envKey) {
+  const configured = normalizeAiKey(provider, envKey);
+  if (configured) return configured;
+  const stored = dbGet("SELECT value FROM settings WHERE key = ?", [provider + "_api_key"])?.value;
+  return normalizeAiKey(provider, stored);
 }
 
-if (!anthropicKey) {
-  console.warn("No ANTHROPIC_API_KEY - AI features disabled until key is set via UI");
+const keys = {
+  anthropic: getProviderKey("anthropic", process.env.ANTHROPIC_API_KEY),
+  openai: getProviderKey("openai", process.env.OPENAI_API_KEY),
+};
+
+function aiStatus() {
+  function describe(key, prefix) {
+    return { configured: Boolean(key), masked: key ? prefix + "..." + key.slice(-4) : null };
+  }
+  const anthropic = describe(keys.anthropic, "sk-ant-");
+  const openai = describe(keys.openai, "sk-");
+  return { configured: anthropic.configured || openai.configured, masked: anthropic.masked, anthropic, openai };
 }
 
 const ALLOWED_MODELS = [
-  "claude-sonnet-4-20250514",
+  "claude-sonnet-4-6",
   "claude-haiku-4-5-20251001",
 ];
 const MAX_TOKENS_CAP = 4000;
@@ -142,61 +144,71 @@ function validateBody(req, res, next) {
   next();
 }
 
-// GET: check if key is configured (never returns the actual key)
-app.get("/api/ai/status", authCheck, (_req, res) => {
-  res.json({
-    configured: !!anthropicKey,
-    masked: anthropicKey ? anthropicKey.slice(0, 7) + "..." + anthropicKey.slice(-4) : null,
-  });
-});
+app.get("/api/ai/status", (_req, res) => res.json(aiStatus()));
 
-// POST: set the API key at runtime and persist to database
-app.post("/api/ai/key", requireProtectedConfigWrite, (req, res) => {
-  const { key } = req.body;
-  const normalizedKey = normalizeAnthropicApiKey(key);
-  if (!normalizedKey || !normalizedKey.startsWith("sk-ant-")) {
-    return res.status(400).json({ error: "Invalid API key format. Must start with sk-ant-" });
-  }
-
-  anthropicKey = normalizedKey;
-
+app.post("/api/ai/key", requireSession, requireProtectedConfigWrite, (req, res) => {
+  const { key, provider = "anthropic" } = req.body || {};
+  const normalized = normalizeAiKey(provider, key);
+  if (!normalized) return res.status(400).json({ error: "Check the provider and API key format." });
   try {
     dbRun(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      ["anthropic_api_key", anthropicKey]
+      [provider + "_api_key", normalized],
     );
-  } catch (error) {
-    console.warn("Failed to persist API key:", error.message);
+    keys[provider] = normalized;
+    res.json(aiStatus());
+  } catch {
+    res.status(500).json({ error: "Could not save the API key. Check database access." });
   }
-
-  res.json({ configured: true, masked: anthropicKey.slice(0, 7) + "..." + anthropicKey.slice(-4) });
 });
 
-// AI proxy
-app.post("/api/ai", aiLimiter, authCheck, validateBody, async (req, res) => {
-  if (!anthropicKey) {
+async function aiResponse(res, operation) {
+  // A retake cancels the browser request. Stop waiting for the provider too.
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, 60_000);
+  res.once("close", abort);
+  try {
+    await operation(controller.signal);
+  } catch {
+    if (res.destroyed) return;
+    if (controller.signal.aborted) return res.status(504).json({ error: "AI request timed out" });
+    res.status(502).json({ error: "AI proxy failed" });
+  } finally {
+    clearTimeout(timer);
+    res.off("close", abort);
+  }
+}
+
+// Both AI routes share the same per-IP budget. Identification accepts only
+// card photos. The server owns the provider request and the output schema.
+app.post("/api/ai/identify", requireSession, aiLimiter, (req, res) =>
+  aiResponse(res, async (signal) => {
+    const { status, body } = await identifyCard(req.body, keys, signal);
+    res.status(status).json(body);
+  }));
+
+app.post("/api/ai", requireSession, aiLimiter, validateBody, (req, res) => {
+  if (!keys.anthropic) {
     return res.status(503).json({ error: "No API key configured. Add your Anthropic API key in Settings." });
   }
-
-  try {
+  return aiResponse(res, async (signal) => {
     const response = await fetch("https://api.anthropic.com/v1/messages", {
+      signal,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-api-key": anthropicKey,
+        "x-api-key": keys.anthropic,
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify(req.sanitizedBody),
     });
-    const data = await response.json();
     if (!response.ok) {
-      return res.status(response.status).json(data);
+      await response.body?.cancel();
+      return res.status(response.status).json({ error: "AI request failed" });
     }
-    res.json(data);
-  } catch (error) {
-    console.error("Proxy error:", error);
-    res.status(502).json({ error: "AI proxy failed" });
-  }
+    res.json(await response.json());
+  });
 });
 
 // CV service proxy for production builds without the Vite proxy.
@@ -235,7 +247,7 @@ app.get('/api/health', (_req, res) => {
     routes: {
       root: 'ok',
       api: 'ok',
-      ai: anthropicKey ? 'configured' : 'no_key',
+      ai: (keys.anthropic || keys.openai) ? 'configured' : 'no_key',
     }
   });
 });
@@ -266,7 +278,7 @@ export function startServer({ port = PORT, host = HOST } = {}) {
         console.log(`  Network: ${url}`);
       }
       console.log(`  CV service: ${CV_SERVICE_URL}`);
-      if (!anthropicKey) console.log("  AI features: disabled (no API key - set via Settings UI)");
+      if (!keys.anthropic && !keys.openai) console.log("  AI features: disabled (no API key - set via Settings UI)");
       resolveStart(server);
     });
   });

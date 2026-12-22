@@ -4,8 +4,9 @@ import Camera from "./Camera";
 import CaptureStationSetup from "./scan/CaptureStationSetup";
 import { IconCheck, Spinner } from "./Icons";
 
-export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel }) {
+export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel, identificationSummary, autoProvider }) {
   const busyRef = useRef(false);
+  const frontConsent = useRef(null);
   const [captureBusy, setCaptureBusy] = useState(false);
   const [error, setError] = useState("");
   const [front, setFront] = useState(null);
@@ -20,7 +21,7 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
     setBack(backPhoto);
     setError("");
     try {
-      const saved = await onAddToQueue({ front, back: backPhoto });
+      const saved = await onAddToQueue({ front, back: backPhoto, allowAuto: !!autoProvider && frontConsent.current === autoProvider });
       if (saved === false) throw new Error("The scan was not saved. Your photos are still here; retry before leaving.");
       setFront(null);
       setBack(null);
@@ -33,7 +34,7 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
 
   function capture(dataUrl) {
     if (busyRef.current) return;
-    if (!front) { setFront(dataUrl); setBack(null); setError(""); }
+    if (!front) { frontConsent.current = autoProvider; setFront(dataUrl); setBack(null); setError(""); }
     else return enqueue(dataUrl);
   }
 
@@ -57,6 +58,7 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
             <span role="status">
               <strong>{queue.length} in batch</strong>
               {saving ? "Saving pair…" : error ? "Save failed. Retry below." : front ? "Flip for the back" : queue.length ? "Ready for the next front" : "Start with the front"}
+              {identificationSummary && <small>{identificationSummary}</small>}
             </span>
             <button className="btn btn-outline btn-sm" disabled={busy || (!queue.length && !front)}
               onClick={() => leave(true)}>Review batch</button>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Camera from "../Camera";
+import AutoIdentify from "../AutoIdentify";
 import CaptureStationSetup from "./CaptureStationSetup";
 import {
   IconChevron,
@@ -10,7 +11,50 @@ import {
   Spinner,
 } from "../Icons";
 
+function ScanSuggestion({ result, onApply, onDismiss }) {
+  if (!result) return null;
+  if (result.loading) {
+    return <p className="flex items-center gap-8 text-xs mb-12" role="status"><Spinner size={14} /> Identifying both photos…</p>;
+  }
+  if (result.failed) {
+    return <p className="text-xs mb-12" role="alert">Couldn’t identify this pair. Try ID Only, retake a photo or enter the details yourself.</p>;
+  }
+  const { name, year, set, number, rarity, parallel, sport, team, manufacturer, evidence, confidence, variantStatus, uncertainties } = result.suggestion;
+  const details = [year, set, number && `#${number}`, parallel, rarity].filter(Boolean).join(" · ");
+  const context = [manufacturer, sport, team].filter(Boolean).join(" · ");
+  return (
+    <section className={`match-summary mb-12${confidence === "high" && variantStatus !== "unclear" ? "" : " check"}`} aria-label="Suggested card" aria-live="polite">
+      <div className="flex items-center justify-between gap-8 flex-wrap">
+        <strong>Suggested card</strong>
+        <span className="badge badge-dim">{confidence} confidence</span>
+      </div>
+      <h3 className="mt-8">{name}</h3>
+      {result.suggestion.local && <p>Local match from {result.suggestion.checklist || "your collection"} · No API call</p>}
+      {result.suggestion.reused && <p>Reused identical photos · No extra API call</p>}
+      {result.suggestion.reused && <p>Reused a match for these photos. No new identification request.</p>}
+      {details && <p className="text-sm mt-4">{details}</p>}
+      {context && <p className="text-xs text-dim mt-4">{context}</p>}
+      <p className="text-xs mt-8">
+        {variantStatus === "base" ? "Possible base card" : variantStatus === "variant" ? "Possible variant" : "Variant unclear"}. Check the number and finish against your card.
+      </p>
+      {evidence && <p className="text-xs mt-4">{evidence}</p>}
+      {uncertainties?.length > 0 && <p className="text-xs mt-4" style={{ color: "var(--orange)" }}>{uncertainties.join(" · ")}</p>}
+      <div className="flex gap-8 mt-12 flex-wrap">
+        <button className="btn btn-primary" onClick={onApply}>Use suggestion</button>
+        <button className="btn btn-outline" onClick={onDismiss}>Dismiss suggestion</button>
+      </div>
+      <p className="text-xxs text-dim mt-6">Review and edit before saving. Your manual changes are kept.</p>
+    </section>
+  );
+}
+
 export default function ScanCaptureStep({
+  autoResult,
+  canPrice,
+  canIdentify,
+  onNavigate,
+  onApplySuggestion,
+  onDismissSuggestion,
   backImg,
   card,
   cvAnalyzing,
@@ -37,6 +81,7 @@ export default function ScanCaptureStep({
         <h2 style={{ fontSize: 18, fontWeight: 800, marginBottom: 12 }}>
           Photograph Card
         </h2>
+        <AutoIdentify onNavigate={onNavigate} />
         <Camera side={captureSide || "back"} continuous
           disabled={!captureSide || visualSearching || recognizing || cvAnalyzing}
           onCapture={captureSide === "front" ? onFrontCapture : onBackCapture}
@@ -48,12 +93,18 @@ export default function ScanCaptureStep({
         </div>
       </div>
 
+      <ScanSuggestion result={autoResult} onApply={onApplySuggestion} onDismiss={onDismissSuggestion} />
       <CaptureStationSetup />
 
+      <p className="text-xs text-dim mb-8">
+        {canPrice
+          ? "Visual Search sends your photos to Anthropic for identification and pricing. ID Only skips pricing."
+          : "Visual Search and optional AI pricing require Anthropic. You can enter your own price."}
+      </p>
       <div className="flex gap-8">
         <button
           className="btn btn-primary btn-lg flex-1"
-          disabled={!frontImg || working}
+          disabled={!frontImg || working || !canPrice || autoResult?.loading || !!autoResult?.suggestion}
           onClick={onVisualSearch}
         >
           {visualSearching ? <Spinner size={16} /> : <IconSearch size={16} />}{" "}
@@ -71,7 +122,7 @@ export default function ScanCaptureStep({
       <div className="flex gap-8 mt-8">
         <button
           className="btn btn-ghost btn-sm flex-1"
-          disabled={!frontImg || working}
+          disabled={!frontImg || working || !canIdentify || autoResult?.loading || !!autoResult?.suggestion}
           onClick={onRecognize}
         >
           <IconZap size={12} /> ID Only

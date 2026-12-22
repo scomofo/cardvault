@@ -1,7 +1,30 @@
 import { draftPreview, conditionLabel } from "../../lib/batchDraft";
-import { CONDITIONS } from "../../lib/constants";
+import { CONDITIONS, TYPES } from "../../lib/constants";
 import { fmtShort } from "../../lib/utils";
 import BatchPhoto from "./BatchPhoto";
+
+function MatchReview({ entry, actions, disabled, confirm }) {
+  const job = actions.recognition.jobs[entry.id];
+  if (job) return <p className="batch-status" role="status">{job === "queued" ? "Queued for identification" : "Reading photos…"}</p>;
+  const match = entry.identification;
+  if (!match || entry.identityConfirmed) return null;
+  const good = match.status === "suggested", failed = match.status === "failed";
+  const candidate = match.suggestion;
+  const details = candidate && [candidate.name, candidate.year, candidate.set, candidate.number && "#" + candidate.number,
+    candidate.parallel || (match.variantStatus === "base" && "Base"), candidate.rarity].filter(Boolean).join(" · ");
+  return <section className={"match-summary" + (good ? "" : " check")} aria-label="Identification result">
+    <div className="match-header">
+      <strong>{good ? "Suggested match" : failed ? "Couldn’t identify" : "Check this match"}</strong>
+      {good && <button className="btn btn-outline btn-sm" disabled={disabled} onClick={confirm}>Confirm identity</button>}
+      {failed && <button className="btn btn-outline btn-sm" disabled={disabled || !actions.auto.available} onClick={() => actions.identifyOnly(entry.id)}>Try again</button>}
+    </div>
+    {match.provider === "local" && <p>Local match from {match.checklist || "your collection"} · No API call</p>}
+    {match.reused && <p>Reused identical photos · No extra API call</p>}
+    {!good && details && <p>{details}</p>}
+    {match.evidence && <p>{match.evidence}</p>}
+    {match.reasons?.length > 0 && <p>{match.reasons.join(" ")}</p>}
+  </section>;
+}
 
 export default function BatchDraftRow({ entry, actions, disabled, onNavigate }) {
   const status = actions.readiness(entry), preview = draftPreview(entry);
@@ -13,10 +36,12 @@ export default function BatchDraftRow({ entry, actions, disabled, onNavigate }) 
         <label className="batch-select">
           <input type="checkbox" checked={entry.selected} disabled={disabled || saved} onChange={(event) => edit({ selected: event.target.checked })} aria-label={`Select ${entry.card.name || "unnamed card"}`} />
           <BatchPhoto imageId={entry.frontImgId} alt={entry.card.name || "Front photo"} />
+          {entry.backImgId && entry.source === "photo" && <BatchPhoto imageId={entry.backImgId} alt="Back photo" />}
         </label>
-        <div className="batch-row-name"><strong>{entry.card.name || "Card needs identification"}</strong><span>{[entry.card.year, entry.card.set, entry.card.parallel].filter(Boolean).join(" · ") || "Add card details below"}</span></div>
+        <div className="batch-row-name"><strong>{entry.card.name || "Card needs identification"}</strong><span>{[entry.card.year, entry.card.set, entry.card.number && "#" + String(entry.card.number).replace(/^#\s*/, ""), entry.card.parallel].filter(Boolean).join(" · ") || "Add card details below"}</span></div>
         <div className="batch-row-total"><span className="badge badge-dim">{saved ? "Draft saved" : status.bucket === "lot" ? "Lot / low return" : status.ready ? "Ready for draft" : "Needs review"}</span><strong>{status.proceeds == null ? "—" : fmtShort(status.proceeds)}</strong><small>Estimated proceeds</small></div>
       </div>
+      {!saved && <MatchReview entry={entry} actions={actions} disabled={disabled} confirm={() => edit({ identityConfirmed: true })} />}
       {entry.error && <p className="batch-error" role="alert">{entry.error}</p>}
       {!saved && status.issues.length > 0 && <p className="batch-help">{status.issues.join(" · ")}</p>}
       {saved ? <div className="batch-toolbar"><span className="batch-help">Saved as a draft by this batch. Check Sales for its current marketplace status.</span>{onNavigate && <button className="btn btn-outline" onClick={() => onNavigate({ view: "sales", focus: { type: "listing", id: entry.listingId } })}>Open draft</button>}</div> : (
@@ -31,15 +56,21 @@ export default function BatchDraftRow({ entry, actions, disabled, onNavigate }) 
             </div>
             {entry.source === "inventory" && <p className="batch-help">Existing inventory card: identity, photos, condition and cost are preserved. To correct these, edit the card in Collection, then remove and reselect it here.</p>}
             <div className="batch-form-grid">
-              {[["name", "Card / player name"], ["set", "Set"], ["year", "Year"], ["number", "Card number"], ["parallel", "Parallel / variant"]].map(([field, label]) => <label key={field}>{label}<input className="inp" value={entry.card[field] || ""} readOnly={entry.source === "inventory"} onChange={(event) => actions.updateCard(entry, field, event.target.value)} /></label>)}
+              {[["name", "Card / player name"], ["set", "Set"], ["year", "Year"], ["number", "Card number"], ["parallel", "Parallel / variant"], ["rarity", "Rarity"], ["manufacturer", "Manufacturer"], ["sport", "Sport"], ["team", "Team"]].map(([field, label]) => <label key={field}>{label}<input className="inp" value={entry.card[field] || ""} readOnly={entry.source === "inventory"} onChange={(event) => actions.updateCard(entry, field, event.target.value)} /></label>)}
+              <label>Card type<select className="inp" value={entry.card.type || ""} disabled={entry.source === "inventory"} onChange={(event) => actions.updateCard(entry, "type", event.target.value)}>
+                <option value="">Choose type</option>{TYPES.map((type) => <option key={type.v} value={type.v}>{type.l}</option>)}
+              </select></label>
               <label>Inspected condition<select className="inp" value={entry.card.condition} disabled={entry.source === "inventory"} onChange={(event) => actions.updateCard(entry, "condition", event.target.value)}><option value="">Choose condition</option>{CONDITIONS.map((condition) => <option key={condition.v} value={condition.v}>{conditionLabel(condition.v)}</option>)}</select></label>
             </div>
             <div className="batch-toolbar">
               <label className="batch-check"><input type="checkbox" checked={entry.identityConfirmed} onChange={(event) => edit({ identityConfirmed: event.target.checked })} />Exact identity and variant reviewed</label>
               <label className="batch-check"><input type="checkbox" checked={entry.conditionConfirmed} disabled={!entry.card.condition} onChange={(event) => edit({ conditionConfirmed: event.target.checked })} />I inspected this condition</label>
-              {entry.source === "photo" && <button className="btn btn-outline" onClick={() => actions.identify(entry.id)}>Identify / retry</button>}
+              {entry.source === "photo" && entry.frontImgId && <>
+                {!entry.identityConfirmed && !entry.identification?.suggestion && <button className="btn btn-outline" disabled={!actions.auto.available || (actions.auto.provider === "local" && !entry.backImgId) || !!actions.recognition.jobs[entry.id]} onClick={() => actions.identifyOnly(entry.id)}>Identify photo</button>}
+                {actions.auto.anthropicAvailable && <button className="btn btn-outline" disabled={!!actions.recognition.pending} onClick={() => actions.identify(entry.id)}>Identify &amp; price with Anthropic</button>}
+              </>}
             </div>
-            {entry.confidenceLabel && <p className="batch-help">AI match label: {entry.confidenceLabel}. This is not a calibrated probability or authentication.</p>}
+            {entry.confidenceLabel && !entry.identification && <p className="batch-help">AI match label: {entry.confidenceLabel}. This is not a calibrated probability or authentication.</p>}
             <div className="batch-form-grid">
               {[["price", "Selling price (CAD)"], ["buyerShipping", "Buyer pays shipping (CAD)"], ["shippingCost", "Estimated postage (CAD)"], ["packagingCost", "Packaging (CAD)"], ["minProceeds", "Minimum proceeds (CAD)"]].map(([field, label]) => <label key={field}>{label}<input className="inp" type="number" min="0" step="0.01" value={entry[field]} onChange={(event) => edit({ [field]: event.target.value, allowLowReturn: false })} /></label>)}
               <label>Storage location<input className="inp" value={entry.storageLocation || ""} readOnly={entry.source === "inventory"} onChange={(event) => edit({ storageLocation: event.target.value })} placeholder="Box 2 · Divider B · 017" /></label>

@@ -16,7 +16,7 @@
 
 | Feature | Description |
 |:--------|:------------|
-| **AI Card Recognition** | Snap a photo — Claude identifies the card, set, year, and rarity |
+| **Card identification** | Match card backs to your collection and downloaded checklists. Optionally use OpenAI or Anthropic for unmatched pairs. |
 | **AI Price Lookup** | Search-assisted price estimates; review the source evidence before listing |
 | **AI Grade Prediction** | Photo-based condition suggestions, not professional grading or authentication |
 | **Portfolio Dashboard** | Live portfolio value, P/L tracking, and collection analytics |
@@ -31,7 +31,8 @@
 ```
 Frontend        React 18  +  Vite 6  +  Modern Glass UI
 Backend         Express.js  +  SQLite (better-sqlite3)
-AI              Anthropic Claude (card recognition, pricing, grading)
+Recognition     Local English OCR, OpenAI or Anthropic
+Pricing/grades  Anthropic Claude
 Design          Glassmorphism  |  Cyan-to-violet neon accents  |  30+ SVG icons
 Database        SCCD relational schema (16 tables, 90+ pre-seeded teams)
 ```
@@ -54,7 +55,7 @@ Supports error taxonomy (ERR/COR/UER), parallel tiers, serial numbering (/99, /2
 
 ```bash
 npm install                    # Install dependencies
-cp .env.example .env           # Optionally add ANTHROPIC_API_KEY, or use Settings
+cp .env.example .env           # Optionally add OPENAI_API_KEY or ANTHROPIC_API_KEY, or use Settings
 npm start                      # Server :3001  +  Frontend :3000
 ```
 
@@ -97,6 +98,25 @@ On a Windows x64 PC with Node 22 or later, run `npm ci`, then `npm run win:dev` 
 
 Each computer stores its own unfinished batches. For a hardware check on each system, verify the actual source, readable card text, orientation, front/back pairing, a second card without reopening the camera, recovery after disconnection and the saved pair after reopening Batch.
 
+### Identify a stack with minimal API usage
+
+1. In **More → Settings → Reference checklists**, import a UTF-8 CSV, TSV or JSON array. Choose **Preview checklist** before saving. CardVault accepts up to 50,000 rows and 12 MB per file. A single-set checklist can contain only the player and card number if you enter the set and year in the preview form. Retain leading zeros by keeping card numbers as text.
+2. In **Scan** or **Batch**, select **Local OCR only** for zero API usage during identification. Turn on **Auto-identify new pairs** and capture fronts and backs in order. You can also import paired files in Batch.
+3. Use **Check matches** to review uncertain finishes, conflicting details and unreadable cards. Enter corrections and verify condition on each physical copy. For unresolved cards, you can switch to **OCR then OpenAI** and press **Identify selected**. It skips named cards and existing suggestions. Changing providers turns off automatic sending until you enable it again.
+
+Example checklist
+
+```csv
+Player,Set,Year,Card Number,Type
+Example Player,Example Series,2024,007,sports
+```
+
+The local English OCR worker loads only when there are reference cards. A match needs one unambiguous printed collector code, full name, set and year or season. The worker can miss stylized text, glare, unlabeled numeric codes and backs with several years of statistics. Review every parallel and finish separately. Checklists are searchable on the device that imported them. They stay outside your collection, marketplace listings, sales totals and JSON backups. Keep the original files to import on a second computer. Replacing a file with the same name updates its index.
+
+For optional cloud identification, add an **OpenAI API key** or **Anthropic API key** under **Settings → Card identification**. Keys entered in Settings are stored in the server's SQLite database. Protect the database and its copies. A configured environment key takes precedence at startup. The status display shows only a masked suffix. Saving a key does not test billing or make a model request.
+
+In cloud mode, CardVault first checks up to 500 recent results for identical photos from the selected provider on this device. It then checks local references, including reviewed cards in the current batch. A miss can send one request with reduced copies of the front (640 px long edge) and back (960 px) to the chosen provider. The cloud request has a 400-token output limit, no web search and no automatic paid retries. **ID Only** also accepts a single front photo on demand. Price searches and grading are separate Anthropic features. Keep the batch open while it processes. Leaving the view cancels pending work without replaying it at startup. Already sent requests can still incur charges.
+
 ### Optional separate iPhone browser session
 
 - Run the app on the MacBook Air with `HOST=0.0.0.0` so Vite and Express are reachable over your local network.
@@ -138,7 +158,10 @@ mkcert -key-file certs/cardvault-key.pem -cert-file certs/cardvault-cert.pem loc
 | `CRUD /api/gradings` | Grading submissions |
 | `GET/POST /api/ref/*` | Reference data (leagues, sets, players, parallels) |
 | `POST /api/migrate` | Import localStorage data to SQLite |
-| `POST /api/ai` | Claude AI proxy |
+| `GET /api/ai/status` | Masked provider status |
+| `POST /api/ai/key` | Save an OpenAI or Anthropic key under protected configuration |
+| `POST /api/ai/identify` | Identify a front and optional back with the selected provider |
+| `POST /api/ai` | Anthropic pricing and grading proxy |
 
 ### All Features
 
