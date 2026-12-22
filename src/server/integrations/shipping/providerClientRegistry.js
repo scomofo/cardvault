@@ -81,6 +81,14 @@ function failedPurchase(error) {
   };
 }
 
+function unknownPurchase(error) {
+  return { labelStatus: "purchase_unknown", error: String(error || "Check the provider's purchase history") };
+}
+
+function purchaseHttpError(status, message) {
+  return status === 408 || status >= 500 ? unknownPurchase(message) : failedPurchase(message);
+}
+
 function truncateProviderError(text) {
   return text.length > PROVIDER_ERROR_TEXT_LIMIT
     ? `${text.slice(0, PROVIDER_ERROR_TEXT_LIMIT)}...`
@@ -195,14 +203,14 @@ async function purchaseLabelViaHttp({ connection, metadata, rate, service, shipm
     }, "Provider label purchase");
     const payload = await readProviderPayload(response, { parseCanadaPostXml });
     if (!response.ok) {
-      return failedPurchase(firstDefined(payload.error, payload.message, `Provider label purchase failed (${response.status})`));
+      return purchaseHttpError(response.status, firstDefined(payload?.error, payload?.message, `Provider label purchase failed (${response.status})`));
     }
     return payload;
   } catch (error) {
     if (error?.name === "AbortError") {
-      return failedPurchase("Provider label purchase timed out");
+      return unknownPurchase("Provider label purchase timed out");
     }
-    return failedPurchase(error?.message);
+    return unknownPurchase(error?.message);
   } finally {
     clearTimeout(timeoutId);
   }
@@ -231,21 +239,14 @@ async function purchaseLabelViaNativeCanadaPost({ connection, metadata, rate, na
     }, "Canada Post Create Shipment");
     const payload = await readProviderPayload(response, { parseCanadaPostXml: true });
     if (!response.ok) {
-      return failedPurchase(firstDefined(payload.error, payload.message, `Canada Post Create Shipment failed (${response.status})`));
+      return purchaseHttpError(response.status, firstDefined(payload?.error, payload?.message, `Canada Post Create Shipment failed (${response.status})`));
     }
-    if (!payload.trackingNumber && !payload.providerShipmentId && !payload.labelUrl) {
-      return failedPurchase("Canada Post Create Shipment response did not include shipment or label details");
-    }
-    return {
-      labelStatus: "purchased",
-      shipmentStatus: "shipped",
-      ...payload,
-    };
+    return payload;
   } catch (error) {
     if (error?.name === "AbortError") {
-      return failedPurchase("Canada Post Create Shipment timed out");
+      return unknownPurchase("Canada Post Create Shipment timed out");
     }
-    return failedPurchase(error?.message);
+    return unknownPurchase(error?.message);
   } finally {
     clearTimeout(timeoutId);
   }

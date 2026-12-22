@@ -99,7 +99,7 @@ export default function ActiveListingCard({ listing: l, catalog, busyListingId, 
                       </label>
                       <label className="fld">
                         <span className="text-xxs text-dim">Tracking # (optional)</span>
-                        <input className="inp" placeholder="CP123456789CA" value={sellTracking} onChange={(e) => setSellTracking(e.target.value)} />
+                        <input className="inp" placeholder="CP123456789CA" maxLength={120} value={sellTracking} onChange={(e) => setSellTracking(e.target.value)} />
                       </label>
                     </div>
                     {previewNet != null && (

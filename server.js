@@ -98,6 +98,9 @@ app.use(
 // Card photos are sent to these local analysis routes as base64 JSON payloads.
 app.use("/api/ai", express.json({ limit: "25mb" }));
 app.use("/api/cv/analyze", express.json({ limit: "5mb" }));
+// Eight MiB of photo bytes expand to just under eleven MiB as base64.
+app.use("/api/images", express.json({ limit: "11mb" }));
+app.use("/api/migrate", express.json({ limit: "12mb" }));
 app.use(express.json({ limit: "2mb" }));
 
 // When PROXY_TOKEN is configured (API-only deployments), require bearer auth

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useData } from "../../lib/DataContext";
-import { apiPath } from "../../lib/apiBase";
-import { shippingProvidersAPI } from "../../lib/api";
+import { settingsAPI, shippingProvidersAPI } from "../../lib/api";
 import { deriveSetupProgress } from "../../lib/setupState";
 import { loadString, saveString } from "../../lib/storage";
 import { IconCheck } from "../Icons";
@@ -25,8 +24,8 @@ export default function SetupWizard() {
 
   const refresh = useCallback(async () => {
     const [ai, ebay, shipping] = await Promise.all([
-      fetch(apiPath("/ai/status")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch(apiPath("/ebay/status")).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      settingsAPI.aiStatus().catch(() => null),
+      settingsAPI.ebayStatus().catch(() => null),
       shippingProvidersAPI.connections().catch(() => null),
     ]);
     setStatuses({ ai, ebay, shipping });

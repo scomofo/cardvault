@@ -1,27 +1,53 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { loadData, loadString, saveData, saveString } from "./storage";
+import { loadImage, saveData, saveString } from "./storage";
 import { scheduleAuctionNotification, clearAllTimers } from "./notifications";
 import {
-  checkBackend,
-  itemsAPI,
-  salesAPI,
-  ordersAPI,
-  listingsAPI,
-  tradesAPI,
-  watchlistAPI,
-  gradingsAPI,
-  purchasesAPI,
-  settingsAPI,
-  migrateAPI,
+  checkBackend, itemsAPI, imagesAPI, salesAPI, ordersAPI, listingsAPI, tradesAPI,
+  watchlistAPI, gradingsAPI, purchasesAPI, settingsAPI, migrateAPI,
 } from "./api";
-import { loadInitialData } from "./bootstrap/loadInitialData";
+import { collectionKeys, loadInitialData, loadLocalSnapshot } from "./bootstrap/loadInitialData";
 import { backfillFrontImgPhashes } from "./phashBackfill";
-import {
-  createCollectionSetter,
-  createSyncEngine,
-} from "./sync/syncEngine";
+import { createPendingStore } from "./sync/pendingStore";
+import { createSyncEngine } from "./sync/syncEngine";
+import { queueSale, saleReplay, withPendingSales } from "./sync/offlineSales";
+import { validCollection } from "./sync/changeJournal";
 
 const DataCtx = createContext(null);
+const apis = {
+  purchases: purchasesAPI,
+  catalog: {
+    ...itemsAPI,
+    async prepareCreate(item) {
+      // Offline scans have already committed photos to IndexedDB. Send those
+      // before the card and any linked draft, using the original image IDs.
+      for (const id of [item.frontImgId, item.backImgId]) {
+        if (!id) continue;
+        const image = await loadImage(id);
+        if (!image) throw new Error("Missing local scan photo");
+        await imagesAPI.upload(id, image, { onlyIfMissing: true });
+      }
+    },
+  },
+  listings: listingsAPI,
+  sales: salesAPI,
+  orders: ordersAPI,
+  trades: tradesAPI,
+  watchlist: watchlistAPI,
+  gradings: gradingsAPI,
+  settings: {
+    update: (id, row) => settingsAPI.update({ [id]: row.value }),
+  },
+};
+const profileKeys = { userName: "user", shipFrom: "addr" };
+const profileRows = (values) => Object.keys(profileKeys).map((id) => ({ id, value: values[id] ?? "" }));
+
+function asState(key, rows) {
+  return key === "settings" ? Object.fromEntries(rows.map(({ id, value }) => [id, value])) : { [key]: rows };
+}
+
+function migrate({ userName, shipFrom, ...collections }) {
+  return migrateAPI.send({ ...collections, restoreEmpty: true, userName, shipFrom, settings: { userName, shipFrom } });
+}
 
 export function useData() {
   return useContext(DataCtx);
@@ -31,203 +57,145 @@ export function DataProvider({ children }) {
   const [useServer, setUseServer] = useState(false);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-
+  const [syncStatus, setSyncStatus] = useState(null);
   const useServerRef = useRef(false);
-  useEffect(() => {
-    useServerRef.current = useServer;
-  }, [useServer]);
+  const cacheFailures = useRef(new Set());
+  const generation = useRef(0);
+  const connecting = useRef(null);
 
-  const [catalog, _setCatalog] = useState(() => loadData("catalog"));
-  const [sales, _setSales] = useState(() => loadData("sales"));
-  const [orders, _setOrders] = useState(() => loadData("orders"));
-  const [trades, _setTrades] = useState(() => loadData("trades"));
-  const [watchlist, _setWatchlist] = useState(() => loadData("watchlist"));
-  const [gradings, _setGradings] = useState(() => loadData("gradings"));
-  const [listings, _setListings] = useState(() => loadData("listings"));
-  const [purchases, _setPurchases] = useState(() => loadData("purchases"));
-  const [userName, _setUserName] = useState(() => loadString("user", ""));
-  const [shipFrom, _setShipFrom] = useState(() => loadString("addr", ""));
-
-  const syncEngineRef = useRef(
-    createSyncEngine({ onSyncStateChange: setSyncing }),
-  );
-
-  // Each setter's identity must stay stable across renders (useCallback with
-  // no deps): syncEngineRef, useServerRef, and the useState dispatchers are
-  // all reference-stable, so this is safe. An unstable identity here used to
-  // retrigger any effect that lists a setter as a dependency on every
-  // render, e.g. the sales view's server-state refresh looping forever.
-  const setCatalog = useCallback((value) => createCollectionSetter({
-    key: "catalog",
-    persist: (next) => saveData("catalog", next),
-    scheduleSync: (key, next) => syncEngineRef.current.scheduleCollectionSync(key, itemsAPI, next),
-    setState: _setCatalog,
-    useServerRef,
-  })(value), []);
-
-  const setSales = useCallback((value) => createCollectionSetter({
-    key: "sales",
-    persist: (next) => saveData("sales", next),
-    scheduleSync: (key, next) => syncEngineRef.current.scheduleCollectionSync(key, salesAPI, next),
-    setState: _setSales,
-    useServerRef,
-  })(value), []);
-
-  const setOrders = useCallback((value) => createCollectionSetter({
-    key: "orders",
-    persist: (next) => saveData("orders", next),
-    scheduleSync: (key, next) => syncEngineRef.current.scheduleCollectionSync(key, ordersAPI, next),
-    setState: _setOrders,
-    useServerRef,
-  })(value), []);
-
-  const setTrades = useCallback((value) => createCollectionSetter({
-    key: "trades",
-    persist: (next) => saveData("trades", next),
-    scheduleSync: (key, next) => syncEngineRef.current.scheduleCollectionSync(key, tradesAPI, next),
-    setState: _setTrades,
-    useServerRef,
-  })(value), []);
-
-  const setWatchlist = useCallback((value) => createCollectionSetter({
-    key: "watchlist",
-    persist: (next) => saveData("watchlist", next),
-    scheduleSync: (key, next) =>
-      syncEngineRef.current.scheduleCollectionSync(key, watchlistAPI, next),
-    setState: _setWatchlist,
-    useServerRef,
-  })(value), []);
-
-  const setGradings = useCallback((value) => createCollectionSetter({
-    key: "gradings",
-    persist: (next) => saveData("gradings", next),
-    scheduleSync: (key, next) => syncEngineRef.current.scheduleCollectionSync(key, gradingsAPI, next),
-    setState: _setGradings,
-    useServerRef,
-  })(value), []);
-
-  const setListings = useCallback((value) => createCollectionSetter({
-    key: "listings",
-    persist: (next) => saveData("listings", next),
-    scheduleSync: (key, next) => syncEngineRef.current.scheduleCollectionSync(key, listingsAPI, next),
-    setState: _setListings,
-    useServerRef,
-  })(value), []);
-
-  const setPurchases = useCallback((value) => createCollectionSetter({
-    key: "purchases",
-    persist: (next) => saveData("purchases", next),
-    scheduleSync: (key, next) =>
-      syncEngineRef.current.scheduleCollectionSync(key, purchasesAPI, next),
-    setState: _setPurchases,
-    useServerRef,
-  })(value), []);
-
-  const setUserName = useCallback((value) => {
-    _setUserName(value);
-    saveString("user", value);
-    if (useServerRef.current) {
-      syncEngineRef.current.scheduleValueSync(
-        "userName",
-        (next) => settingsAPI.update({ userName: next }),
-        value,
-      );
-    }
-  }, []);
-
-  const flushSync = useCallback(() => {
-    return syncEngineRef.current.flushSync();
-  }, []);
-
-  const setShipFrom = useCallback((value) => {
-    _setShipFrom(value);
-    saveString("addr", value);
-    if (useServerRef.current) {
-      syncEngineRef.current.scheduleValueSync(
-        "shipFrom",
-        (next) => settingsAPI.update({ shipFrom: next }),
-        value,
-      );
-    }
-  }, []);
-
-  async function migrate(localData) {
-    await migrateAPI.send({
-      catalog: localData.catalog,
-      items: localData.catalog,
-      sales: localData.sales,
-      orders: localData.orders,
-      trades: localData.trades,
-      watchlist: localData.watchlist,
-      gradings: localData.gradings,
-      listings: localData.listings,
-      purchases: localData.purchases,
-      userName: localData.userName,
-      shipFrom: localData.shipFrom,
-      settings: {
-        userName: localData.userName,
-        shipFrom: localData.shipFrom,
-      },
+  const [engine] = useState(() => {
+    const { userName, shipFrom, ...collections } = loadLocalSnapshot();
+    return createSyncEngine({
+      snapshot: { ...collections, manualSales: [], settings: profileRows({ userName, shipFrom }) },
+      ...createPendingStore(),
+      onPendingChange: setSyncStatus,
+      onSyncStateChange: setSyncing,
     });
-  }
+  });
+  const [data, setData] = useState(() => ({
+    ...Object.fromEntries(collectionKeys.map((key) => [key, engine.rows(key)])),
+    ...asState("settings", engine.rows("settings")),
+  }));
 
-  useEffect(() => {
-    let cancelled = false;
+  const status = useCallback(() => {
+    const state = engine.status();
+    return {
+      ...state, useServer: useServerRef.current,
+      storageError: state.storageError || cacheFailures.current.size > 0,
+    };
+  }, [engine]);
 
+  const showRows = useCallback((key, rows) => {
+    const patch = asState(key, rows);
+    try {
+      if (key === "settings") {
+        for (const [id, value] of Object.entries(patch)) saveString(profileKeys[id], value);
+      } else if (!saveData(key, rows)) {
+        throw new Error("Storage unavailable");
+      }
+      cacheFailures.current.delete(key);
+    } catch {
+      cacheFailures.current.add(key);
+    }
+    setData((previous) => ({ ...previous, ...patch }));
+    setSyncStatus(status());
+  }, [status]);
+
+  // Use the engine's synchronous working copy, not a React state updater, so
+  // StrictMode cannot duplicate side effects and a same-tick flush sees edits.
+  const setters = useMemo(() => {
+    function edit(key, updater) {
+      const next = typeof updater === "function" ? updater(engine.rows(key)) : updater;
+      engine.scheduleCollectionSync(key, useServerRef.current ? apis[key] : null, next);
+      showRows(key, next);
+    }
+    const methods = {};
+    for (const key of collectionKeys) {
+      methods[`set${key[0].toUpperCase()}${key.slice(1)}`] = (value) => edit(key, value);
+    }
+    for (const id of Object.keys(profileKeys)) {
+      methods[`set${id[0].toUpperCase()}${id.slice(1)}`] = (value) =>
+        edit("settings", (rows) => rows.map((row) => row.id === id ? { id, value } : row));
+    }
+    return methods;
+  }, [engine, showRows]);
+
+  const hydrateCollections = useCallback((patch, options) => {
+    for (const [key, rows] of Object.entries(patch)) {
+      if (!collectionKeys.includes(key) || !validCollection(rows)) continue;
+      showRows(key, engine.hydrate(key, rows, options));
+    }
+  }, [engine, showRows]);
+
+  const resolveSyncConflict = useCallback((key, id) => {
+    const rows = engine.acceptServer(key, id);
+    if (rows && key !== "manualSales") showRows(key, rows);
+  }, [engine, showRows]);
+
+  const queueManualSale = useCallback(async (attempt) => queueSale(engine, attempt), [engine]);
+
+  const flushSync = useCallback(async () => {
+    await engine.flushSync();
+    return status();
+  }, [engine, status]);
+
+  const retrySync = useCallback(() => {
+    if (connecting.current) return connecting.current;
+    const token = generation.current;
+    const cancelled = () => token !== generation.current;
     async function init() {
       try {
+        await engine.flushSync();
+        if (cancelled()) return status();
+        useServerRef.current = false;
         const result = await loadInitialData({
           checkBackend,
-          apis: {
-            items: itemsAPI,
-            sales: salesAPI,
-            orders: ordersAPI,
-            trades: tradesAPI,
-            watchlist: watchlistAPI,
-            gradings: gradingsAPI,
-            listings: listingsAPI,
-            purchases: purchasesAPI,
-            settings: settingsAPI,
-          },
+          apis: { ...apis, items: itemsAPI, settings: settingsAPI },
           migrate,
-          setState: {
-            catalog: _setCatalog,
-            sales: _setSales,
-            orders: _setOrders,
-            trades: _setTrades,
-            watchlist: _setWatchlist,
-            gradings: _setGradings,
-            listings: _setListings,
-            purchases: _setPurchases,
-            userName: _setUserName,
-            shipFrom: _setShipFrom,
+          getPending: engine.pending,
+          cancelled,
+          hydrate(snapshot, settings) {
+            hydrateCollections(snapshot);
+            showRows("settings", engine.hydrate("settings", profileRows(settings)));
           },
         });
-
-        if (cancelled) return;
-
-        setUseServer(result.useServer);
+        if (cancelled()) return status();
         useServerRef.current = result.useServer;
-        if (result.snapshot) {
-          syncEngineRef.current.setSnapshot(result.snapshot);
+        setUseServer(result.useServer);
+        if (result.useServer) {
+          await engine.replay({ ...apis, manualSales: saleReplay(engine, salesAPI, hydrateCollections) }, cancelled);
         }
       } catch (error) {
-        console.warn("Failed to load from server, using local data:", error);
-        setUseServer(false);
-        useServerRef.current = false;
+        if (!cancelled()) {
+          console.warn("Failed to load from server, using local data:", error);
+          setUseServer(false);
+          useServerRef.current = false;
+        }
+      } finally {
+        if (!cancelled()) {
+          setLoading(false);
+          connecting.current = null;
+        }
       }
-
-      if (!cancelled) {
-        setLoading(false);
-      }
+      return status();
     }
+    connecting.current = init();
+    return connecting.current;
+  }, [engine, hydrateCollections, showRows, status]);
 
-    init();
-
+  useEffect(() => {
+    retrySync();
+    window.addEventListener("online", retrySync);
     return () => {
-      cancelled = true;
+      generation.current += 1;
+      connecting.current = null;
+      engine.clearTimers();
+      window.removeEventListener("online", retrySync);
     };
-  }, []);
+  }, [engine, retrySync]);
+
+  const { listings, catalog } = data;
+  const { setCatalog } = setters;
 
   useEffect(() => {
     listings
@@ -237,13 +205,6 @@ export function DataProvider({ children }) {
   }, [listings]);
 
   useEffect(() => {
-    const engine = syncEngineRef.current;
-    return () => {
-      engine.clearTimers();
-    };
-  }, []);
-
-  useEffect(() => {
     if (loading) return;
     backfillFrontImgPhashes(catalog, setCatalog);
     // Run once after initial load; subsequent catalog changes don't retrigger.
@@ -251,42 +212,12 @@ export function DataProvider({ children }) {
   }, [loading]);
 
   const value = useMemo(() => ({
-    catalog,
-    setCatalog,
-    sales,
-    setSales,
-    orders,
-    setOrders,
-    trades,
-    setTrades,
-    watchlist,
-    setWatchlist,
-    gradings,
-    setGradings,
-    listings,
-    setListings,
-    purchases,
-    setPurchases,
-    userName,
-    setUserName,
-    shipFrom,
-    setShipFrom,
-    useServer,
-    loading,
-    syncing,
-    flushSync,
+    ...withPendingSales(data, engine.pendingRows("manualSales")), ...setters, ...(syncStatus ?? engine.status()),
+    storageError: engine.status().storageError || cacheFailures.current.size > 0,
+    useServer, loading, syncing, flushSync, hydrateCollections, retrySync, resolveSyncConflict, queueManualSale,
   }), [
-    catalog, setCatalog,
-    sales, setSales,
-    orders, setOrders,
-    trades, setTrades,
-    watchlist, setWatchlist,
-    gradings, setGradings,
-    listings, setListings,
-    purchases, setPurchases,
-    userName, setUserName,
-    shipFrom, setShipFrom,
-    useServer, loading, syncing, flushSync,
+    data, setters, syncStatus, engine, useServer, loading, syncing, flushSync,
+    hydrateCollections, retrySync, resolveSyncConflict, queueManualSale,
   ]);
 
   return <DataCtx.Provider value={value}>{children}</DataCtx.Provider>;

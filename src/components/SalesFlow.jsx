@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
 import { PLATFORMS, PLATFORM_FEES } from "../lib/constants";
@@ -6,7 +6,7 @@ import { useFeeModels } from "../hooks/useFeeModels";
 import { uid, fmtShort } from "../lib/utils";
 import { actionQueueAPI, marketplacesAPI, ordersAPI, listingsAPI, salesAPI, automationAPI, purchasesAPI, itemsAPI } from "../lib/api";
 import { importEbayPurchasesLocal, parseEbayPurchaseImport } from "../lib/ebayPurchaseImport";
-import { buildManualSaleFulfillment, loadServerSalesState, summarizeMarketplaceCrosspostResults, summarizeMarketplaceSyncResults } from "../lib/salesViewState";
+import { buildManualSaleFulfillment, hydrateManualSale, loadServerSalesState, summarizeMarketplaceCrosspostResults, summarizeMarketplaceSyncResults } from "../lib/salesViewState";
 import { applyChannelToListing, isStubChannel, summarizePublishOutcome, listingLifecycle } from "../lib/scanPublish";
 import { requestNotificationPermission, canNotify, sendNotification, scheduleAuctionNotification, cancelNotificationTimer } from "../lib/notifications";
 import { IconPlus, IconBell, IconUpload, IconRefresh, Spinner } from "./Icons";
@@ -14,7 +14,7 @@ import EbayExport from "./EbayExport";
 import ActiveListingCard from "./ActiveListingCard";
 import OrderShippingActions from "./OrderShippingActions";
 import { summarizeShippingOutcome } from "../lib/shippingOutcome";
-import { proposedListingPrice } from "../lib/sellerWorkflow";
+import { orderContents, proposedListingPrice } from "../lib/sellerWorkflow";
 import { buildDraftContent } from "../lib/listingContent";
 
 const TABS = ["active", "completed", "orders", "purchases"];
@@ -23,7 +23,7 @@ export { PLATFORM_FEES };
 
 export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
   const toast = useToast();
-  const { catalog, setCatalog, sales, setSales, orders, setOrders, listings, setListings, purchases, setPurchases, useServer } = useData();
+  const { catalog, setCatalog, sales, orders, listings, setListings, purchases, setPurchases, useServer, hydrateCollections, flushSync, queueManualSale } = useData();
   const { getFeeRate } = useFeeModels(useServer);
   const [tab, setTab] = useState("active");
   const [highlightId, setHighlightId] = useState(null);
@@ -34,6 +34,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
   const [actionQueue, setActionQueue] = useState([]);
   const [busyListingId, setBusyListingId] = useState(null);
   const saleSubmissionRef = useRef(new Set());
+  const saleAttempts = useRef(new Map());
 
   const [showEbayExport, setShowEbayExport] = useState(false);
 
@@ -61,6 +62,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     name: "", set: "", platform: "ebay", price: "", shipping: "", seller: "", date: "", notes: "",
   });
 
+  const contents = useMemo(() => orderContents(sales, catalog), [sales, catalog]);
   const activeListings = useMemo(() => listings.filter((l) => ["active", "draft", "ready"].includes(l.status)), [listings]);
   const completedListings = useMemo(() => listings.filter((l) => l.status === "sold" || l.status === "ended"), [listings]);
   const urgentCount = useMemo(() => {
@@ -177,12 +179,17 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     if (saleSubmissionRef.current.has(listingId)) return;
     const listing = listings.find((l) => l.id === listingId);
     if (!listing) return;
+    if (salePrice === "" || !Number.isFinite(Number(salePrice)) || Number(salePrice) < 0) {
+      toast.error("Enter a valid sale price");
+      return;
+    }
     saleSubmissionRef.current.add(listingId);
     setBusyListingId(listingId);
     try {
       const feeRate = getFeeRate(listing.platform);
       const card = catalog.find((c) => c.id === listing.cardId);
-      const { sale, order } = buildManualSaleFulfillment({
+      const attempt = buildManualSaleFulfillment({
+        previousAttempt: saleAttempts.current.get(listingId),
         idFactory: uid,
         listing,
         card,
@@ -191,28 +198,31 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
         trackingNumber,
       });
 
-      if (useServer) {
-        try {
-          await salesAPI.create(sale);
-          await ordersAPI.create(order);
+      let { sale } = attempt;
+      saleAttempts.current.set(listingId, attempt);
+      try {
+        if (useServer) {
+          await flushSync();
+          const saved = await salesAPI.recordManual(attempt);
+          hydrateManualSale(hydrateCollections, saved);
+          sale = saved.sale;
           await refreshServerSalesState();
-        } catch (error) {
-          toast.error(`Sale save failed: ${error.message}`);
-          return;
+        } else {
+          await queueManualSale(attempt);
         }
-      } else {
-        setSales((p) => [sale, ...p]);
-        setOrders((p) => [order, ...p]);
-        setListings((p) => p.map((l) => l.id === listingId ? { ...l, status: "sold", soldPrice: sale.salePrice, soldDate: sale.date, trackingNumber: trackingNumber || null } : l));
-        setCatalog((p) => p.map((c) => c.id === listing.cardId ? { ...c, status: "sold", soldPrice: sale.salePrice, soldPlatform: listing.platform } : c));
+      } catch (error) {
+        toast.error(`Sale could not be confirmed. ${error.message}`);
+        return;
       }
+      saleAttempts.current.delete(listingId);
       cancelNotificationTimer(listingId);
       setSellingId(null);
       setSellPrice("");
       setSellTracking("");
       setTab("orders");
       sendNotification("Card sold!", `${listing.cardName} sold for ${fmtShort(sale.salePrice)} on ${listing.platform}. Net: ${fmtShort(sale.netProfit)}`);
-      toast.success(`Sold: ${listing.cardName}. Order queued for shipping.`);
+      if (useServer) toast.success(`Sold: ${listing.cardName}. Order queued for shipping.`);
+      else toast.info("Sale and order saved on this device. Reconnect to sync before shipping.");
     } finally {
       saleSubmissionRef.current.delete(listingId);
       setBusyListingId(null);
@@ -228,34 +238,29 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
   };
 
   const repriceListing = async (listingId) => {
-    const newPrice = parseFloat(repriceVal);
-    if (!newPrice || isNaN(newPrice)) { toast.error("Enter a valid price"); return; }
+    const newPrice = Number(repriceVal);
+    if (!Number.isFinite(newPrice) || newPrice <= 0) { toast.error("Enter a positive price"); return; }
     const listing = listings.find((l) => l.id === listingId);
-    if (useServer && isLiveMarketplaceListing(listing)) {
+    if (!listing || busyListingId) return;
+    if (isLiveMarketplaceListing(listing)) {
+      if (!useServer) { toast.error("Reconnect before changing a live listing."); return; }
       try {
+        setBusyListingId(listingId);
         const channel = await marketplacesAPI.revise({
-          listingId,
-          marketplace: listing.platform,
-          overrides: { startPrice: newPrice },
+          listingId, marketplace: listing.platform, overrides: { startPrice: newPrice },
         });
-        setListings((p) => p.map((l) => (l.id === listingId ? applyChannelToListing(l, channel) : l)));
+        if (channel?.status !== "revised") throw new Error("The marketplace did not confirm the new price.");
+        hydrateCollections({ listings: [{ ...applyChannelToListing(listing, channel), startPrice: newPrice }] }, { merge: true });
+        await refreshServerSalesState();
       } catch (error) {
         toast.error(`Marketplace reprice failed: ${error.message}`);
         return;
-      }
-    }
-    setListings((p) => p.map((l) => {
-      if (l.id !== listingId) return l;
-      const history = l.priceChanges || [];
-      return {
-        ...l,
-        startPrice: newPrice,
-        currentBid: l.format === "auction" ? l.currentBid : null,
-        priceChanges: [...history, { from: l.startPrice, to: newPrice, date: new Date().toISOString() }],
-      };
-    }));
-    if (useServer && isLiveMarketplaceListing(listing)) {
-      await refreshServerSalesState().catch(() => {});
+      } finally { setBusyListingId(null); }
+    } else {
+      setListings((p) => p.map((l) => l.id !== listingId ? l : {
+        ...l, startPrice: newPrice, currentBid: l.format === "auction" ? l.currentBid : null,
+        priceChanges: [...(l.priceChanges || []), { from: l.startPrice, to: newPrice, date: new Date().toISOString() }],
+      }));
     }
     setRepricingId(null);
     setRepriceVal("");
@@ -263,29 +268,28 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
   };
 
   const endListing = async (listingId) => {
-    if (!window.confirm("End this listing?")) return;
     const listing = listings.find((l) => l.id === listingId);
-    if (useServer && isLiveMarketplaceListing(listing)) {
+    if (!listing || busyListingId || !window.confirm("End this listing?")) return;
+    if (["publishing", "needs_review"].includes(listingLifecycle(listing))) {
+      toast.error("Check the marketplace and resolve the publication status first.");
+      return;
+    }
+    if (isLiveMarketplaceListing(listing)) {
+      if (!useServer) { toast.error("Reconnect before ending a live listing."); return; }
       try {
+        setBusyListingId(listingId);
         const channel = await marketplacesAPI.end({ listingId, marketplace: listing.platform });
-        setListings((p) => p.map((l) => (l.id === listingId ? applyChannelToListing(l, channel) : l)));
+        if (channel?.status !== "ended") throw new Error("The marketplace did not confirm this listing ended.");
+        hydrateCollections({ listings: [applyChannelToListing(listing, channel)] }, { merge: true });
+        await refreshServerSalesState();
       } catch (error) {
         toast.error(`Marketplace end failed: ${error.message}`);
         return;
-      }
+      } finally { setBusyListingId(null); }
+    } else {
+      setListings((p) => p.map((l) => l.id === listingId ? { ...l, status: "ended", endedDate: new Date().toISOString() } : l));
     }
-    setListings((p) => p.map((l) => l.id === listingId ? { ...l, status: "ended", endedDate: new Date().toISOString() } : l));
-    if (listing) {
-      setCatalog((p) => p.map((c) => {
-        if (c.id !== listing.cardId) return c;
-        const lo = (c.listedOn || []).filter((x) => x !== listing.platform);
-        return { ...c, listedOn: lo, status: lo.length > 0 ? "listed" : "inventory" };
-      }));
-      cancelNotificationTimer(listingId);
-    }
-    if (useServer && isLiveMarketplaceListing(listing)) {
-      await refreshServerSalesState().catch(() => {});
-    }
+    cancelNotificationTimer(listingId);
     toast.info("Listing ended");
   };
 
@@ -331,8 +335,10 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
           purchasesAPI.list(),
           itemsAPI.list(),
         ]);
-        setPurchases(Array.isArray(nextPurchases) ? nextPurchases : []);
-        setCatalog(Array.isArray(nextCatalog) ? nextCatalog : []);
+        if (!Array.isArray(nextPurchases) || !Array.isArray(nextCatalog)) {
+          throw new Error("Purchase import finished, but refresh failed. Reload before importing again.");
+        }
+        hydrateCollections({ purchases: nextPurchases, catalog: nextCatalog });
       } else {
         summary = importEbayPurchasesLocal(csv, purchases, {
           addToInventory: importToCollection,
@@ -387,64 +393,43 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
   const totalPurchases = useMemo(() => purchases.reduce((s, p) => s + p.totalCost, 0), [purchases]);
   const newListingFeeRate = getFeeRate(newListing.platform);
 
-  useEffect(() => {
-    if (!useServer) {
-      setActionQueue([]);
-      return;
-    }
-    loadServerSalesState({
-      actionQueueAPI,
-      ordersAPI,
-      listingsAPI,
-      salesAPI,
-      itemsAPI,
-    })
-      .then((nextState) => {
-        setActionQueue(nextState.actionQueue);
-        setOrders(nextState.orders);
-      })
-      .catch(() => {
-        setActionQueue([]);
-        setOrders([]);
-      });
-  }, [useServer, catalog.length, listings.length, sales.length, setOrders]);
-
-  const refreshServerSalesState = async () => {
+  const [failedReads, setFailedReads] = useState([]);
+  const refreshId = useRef(0);
+  const refreshServerSalesState = useCallback(async () => {
     if (!useServer) return;
-    const nextState = await loadServerSalesState({
-      actionQueueAPI,
-      ordersAPI,
-      listingsAPI,
-      salesAPI,
-      itemsAPI,
+    const id = ++refreshId.current;
+    const { actionQueue: queue, failed, ...collections } = await loadServerSalesState({
+      actionQueueAPI, ordersAPI, listingsAPI, salesAPI, itemsAPI,
     });
-    setActionQueue(nextState.actionQueue);
-    setOrders(nextState.orders);
-    setListings(nextState.listings);
-    setSales(nextState.sales);
-    setCatalog(nextState.catalog);
-  };
+    if (id !== refreshId.current) return;
+    if (queue) setActionQueue(queue);
+    setFailedReads(failed);
+    // A server snapshot must never be interpreted as an edit or deletion.
+    hydrateCollections(collections);
+  }, [hydrateCollections, useServer]);
+
+  useEffect(() => {
+    const activeRefresh = refreshId;
+    refreshServerSalesState();
+    return () => { activeRefresh.current++; };
+  }, [refreshServerSalesState]);
 
   const publishListing = async (listingId, marketplace = "ebay", options = {}) => {
     if (busyListingId) return;
     try {
       setBusyListingId(listingId);
-      const draft = listings.find((entry) => entry.id === listingId);
-      if (marketplace === "ebay" && draft?.format !== "auction" && options.confirmNotPublished === true) {
+      const listing = listings.find((entry) => entry.id === listingId);
+      if (marketplace === "ebay" && listing?.format !== "auction" && options.confirmNotPublished === true) {
         const recovered = await listingsAPI.recoverEbay(listingId);
-        setListings((previous) => previous.map((entry) => entry.id === listingId ? recovered : entry));
+        hydrateCollections({ listings: [recovered] }, { merge: true });
         toast.info("Returned to draft. Open Review & publish for a fresh eBay check.");
         return;
       }
-      const card = catalog.find((entry) => entry.id === draft?.cardId);
+      const card = catalog.find((entry) => entry.id === listing?.cardId);
       if (card) await itemsAPI.create(card);
-      if (draft) await listingsAPI.create(draft);
+      if (listing) await listingsAPI.create(listing);
       const channel = await marketplacesAPI.publish({ listingId, marketplace, ...options });
-      setListings((prev) =>
-        prev.map((listing) =>
-          listing.id === listingId ? applyChannelToListing(listing, channel) : listing,
-        ),
-      );
+      if (listing) hydrateCollections({ listings: [applyChannelToListing(listing, channel)] }, { merge: true });
       await refreshServerSalesState();
       const label = PLATFORMS.find((p) => p.v === marketplace)?.l || marketplace;
       const summary = summarizePublishOutcome(channel, { marketplace, label, listingId });
@@ -547,7 +532,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
       setShippingBusy(orderId);
       await ordersAPI.dispatch(orderId, { confirmed: true });
       await refreshServerSalesState();
-      toast.success("Dispatch recorded. No tracking number was invented.");
+      toast.success("Dispatch recorded.");
     } catch (error) { toast.error(error.message); }
     finally { setShippingBusy(null); }
   };
@@ -561,6 +546,12 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
         )}
       </div>
 
+      {failedReads.length > 0 && (
+        <div role="alert" className="card mb-12 text-xs">
+          Couldn’t refresh {failedReads.map((k) => k === "actionQueue" ? "action queue" : k).join(", ")}. Showing saved data.
+          <button className="btn btn-outline btn-sm" onClick={refreshServerSalesState}>Retry refresh</button>
+        </div>
+      )}
       <div className="card-hero mb-12">
         <div className="stat-grid">
           <div className="stat-item">
@@ -890,8 +881,8 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
               <div key={o.id} id={`sf-rec-${o.id}`} className="card mb-8" style={{ borderColor: highlightId === o.id ? "var(--acc-solid)" : undefined }}>
                 <div className="flex justify-between" style={{ alignItems: "start" }}>
                   <div>
-                    <strong className="text-sm">{o.cardName || o.card_name || "Order"}</strong>
-                    <div className="text-xxs text-dim">{o.platform} &middot; {o.date || o.created_at?.slice(0, 10)}</div>
+                    <strong className="text-sm">{contents.get(o.id)?.length > 1 ? `${contents.get(o.id).length} cards · One parcel` : o.cardName || o.card_name || "Order"}</strong>
+                    <div className="text-xxs text-dim">{o.platform} &middot; {(o.soldAt || o.createdAt || o.date || o.created_at)?.slice(0, 10)}</div>
                   </div>
                   <div style={{ textAlign: "right" }}>
                     <div className="gold fw-800" style={{ fontSize: 16 }}>{fmtShort(o.salePrice || o.sale_price)}</div>
@@ -900,8 +891,21 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
                     </span>
                   </div>
                 </div>
+                {o.externalOrderId && <div className="text-xs mt-6">Order {o.externalOrderId}</div>}
+                {contents.get(o.id)?.length > 1 && <ul className="text-xs">
+                  {contents.get(o.id).map((item) => <li key={item.id}>{item.name}{item.location && ` · ${item.location}`}</li>)}
+                </ul>}
+                <div className="flex items-center justify-between mt-6">
+                  <span className="text-xs fw-700">Payment · {(o.paymentStatus || "unconfirmed").replaceAll("_", " ")}</span>
+                  {o.platform === "ebay" && o.listingId && o.externalOrderId && (
+                    <button className="btn btn-outline btn-sm" disabled={!useServer || !!busyListingId || !!shippingBusy}
+                      onClick={() => syncListing(o.listingId, "ebay")}>
+                      <IconRefresh size={12} /> Refresh eBay order
+                    </button>
+                  )}
+                </div>
                 {(o.trackingNumber || o.tracking_number) && <div className="text-xxs text-dim mt-6">Tracking: {o.trackingNumber || o.tracking_number}</div>}
-                <OrderShippingActions order={o} busy={shippingBusy === o.id} onPrepare={automateShipping} onDispatch={confirmDispatch} />
+                <OrderShippingActions order={o} grouped={contents.get(o.id)?.length > 1} busy={!useServer || !!shippingBusy || !!busyListingId || failedReads.includes("orders")} onPrepare={automateShipping} onDispatch={confirmDispatch} />
               </div>
             ))
           )}

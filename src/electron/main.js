@@ -11,6 +11,9 @@ import { getScanImageRejection, isScanImageExtension } from "./scanImage.js";
 import { isAllowedExternalUrl, isAllowedNavigation } from "./navigation.js";
 
 app.setName("CardVault");
+const isMac = process.platform === "darwin";
+const isWindows = process.platform === "win32";
+if (isWindows) app.setAppUserModelId("com.scottmorley.cardvault");
 
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
@@ -36,19 +39,21 @@ process.env.CARDVAULT_DB_PATH = process.env.CARDVAULT_DB_PATH || userDbPath;
 process.env.CARDVAULT_ENV_FILE = process.env.CARDVAULT_ENV_FILE || userEnvPath;
 process.env.CARDVAULT_DIST_DIR = process.env.CARDVAULT_DIST_DIR || path.join(projectRoot, "dist");
 process.env.CARDVAULT_APP_MODE = "electron";
-process.env.HOST = process.env.HOST || "127.0.0.1";
+process.env.HOST = "127.0.0.1";
 process.env.PORT = process.env.PORT || "3001";
 
 const APP_PORT = Number(process.env.PORT);
-const DEV_URL = process.env.CARDVAULT_DEV_URL || null;
+const DEV_URL = !app.isPackaged && process.env.CARDVAULT_DEV_URL === "http://127.0.0.1:3000"
+  ? process.env.CARDVAULT_DEV_URL : null;
 
 let mainWindow = null;
 let windowPromise = null;
 let serverPromise = null;
-let pendingDeepLink = null;
+let pendingDeepLink = isWindows ? process.argv.find((arg) => arg.startsWith("cardvault://")) : null;
 let cvServiceProcess = null;
 
 const CV_SERVICE_DIR = path.join(projectRoot, "cv-service");
+const cvAvailable = existsSync(path.join(CV_SERVICE_DIR, "main.py"));
 const CV_SERVICE_HEALTH_URL = "http://127.0.0.1:8000/health";
 
 async function isCvServiceUp() {
@@ -92,11 +97,11 @@ async function startCvService() {
     notify("Card Detection Service", "Already running on port 8000.");
     return;
   }
-  if (!existsSync(path.join(CV_SERVICE_DIR, "main.py"))) {
+  if (!cvAvailable) {
     dialog.showErrorBox("Card Detection Service", `cv-service is not bundled with this build. Expected ${CV_SERVICE_DIR}/main.py.`);
     return;
   }
-  const candidates = ["python3", "python"];
+  const candidates = isWindows ? ["python", "py"] : ["python3", "python"];
   let chosen = null;
   for (const bin of candidates) {
     try {
@@ -108,7 +113,7 @@ async function startCvService() {
     }
   }
   if (!chosen) {
-    dialog.showErrorBox("Card Detection Service", "Python 3 was not found on this Mac. Install python3 (e.g. via Homebrew) and try again.");
+    dialog.showErrorBox("Card Detection Service", "Python 3 was not found. Install Python 3 and try again.");
     return;
   }
   if (!(await probeCvServiceDependencies(chosen))) {
@@ -146,6 +151,7 @@ function stopCvService() {
 function rebuildMenu() {
   buildMenu();
   refreshTray({
+    cvAvailable,
     onOpenWindow: openMainWindow,
     onStartCv: startCvService,
     onStopCv: stopCvService,
@@ -235,7 +241,7 @@ async function rebuildSpotlightIndex() {
   }
 }
 
-if (!app.isDefaultProtocolClient("cardvault")) {
+if ((isMac || (isWindows && app.isPackaged)) && !app.isDefaultProtocolClient("cardvault")) {
   app.setAsDefaultProtocolClient("cardvault");
 }
 
@@ -285,7 +291,7 @@ async function getStoredPreference(key) {
 }
 
 async function maybeAutoStartCvService() {
-  if (DEV_URL) return; // skip in mac:dev to avoid surprising the user
+  if (DEV_URL || !cvAvailable) return;
   const pref = await getStoredPreference("cv_service_autostart");
   if (pref === "true") {
     await startCvService();
@@ -311,7 +317,24 @@ async function maybeShowOnboarding() {
 }
 
 function buildMenu() {
-  const isMac = process.platform === "darwin";
+  const preferences = [
+    { label: "Open Data Folder", click: () => shell.openPath(userDataDir) },
+    { label: "Settings…", accelerator: "CmdOrCtrl+,", click: () => deliverDeepLink("cardvault://settings") },
+  ];
+  const tools = [];
+  if (cvAvailable) {
+    tools.push({
+      label: cvServiceProcess ? "Stop Card Detection Service" : "Start Card Detection Service",
+      click: () => (cvServiceProcess ? stopCvService() : startCvService()),
+    }, {
+      label: "Reveal Card Detection Service folder",
+      click: () => shell.openPath(CV_SERVICE_DIR),
+    });
+  }
+  if (isMac) {
+    if (tools.length) tools.push({ type: "separator" });
+    tools.push({ label: "Update Spotlight Index", click: rebuildSpotlightIndex });
+  }
   const template = [
     ...(isMac
       ? [{
@@ -319,15 +342,7 @@ function buildMenu() {
           submenu: [
             { role: "about" },
             { type: "separator" },
-            {
-              label: "Open Data Folder",
-              click: () => shell.openPath(userDataDir),
-            },
-            {
-              label: "Settings…",
-              accelerator: "Cmd+,",
-              click: () => deliverDeepLink("cardvault://settings"),
-            },
+            ...preferences,
             { type: "separator" },
             { role: "services" },
             { type: "separator" },
@@ -341,7 +356,7 @@ function buildMenu() {
       : []),
     {
       label: "File",
-      submenu: [isMac ? { role: "close" } : { role: "quit" }],
+      submenu: isMac ? [{ role: "close" }] : [...preferences, { type: "separator" }, { role: "quit" }],
     },
     {
       label: "Edit",
@@ -373,30 +388,12 @@ function buildMenu() {
       label: "Window",
       submenu: [
         { role: "minimize" },
-        { role: "zoom" },
         ...(isMac
-          ? [{ type: "separator" }, { role: "front" }, { type: "separator" }, { role: "window" }]
+          ? [{ role: "zoom" }, { type: "separator" }, { role: "front" }, { type: "separator" }, { role: "window" }]
           : [{ role: "close" }]),
       ],
     },
-    {
-      label: "Tools",
-      submenu: [
-        {
-          label: cvServiceProcess ? "Stop Card Detection Service" : "Start Card Detection Service",
-          click: () => (cvServiceProcess ? stopCvService() : startCvService()),
-        },
-        {
-          label: "Reveal Card Detection Service folder",
-          click: () => shell.openPath(CV_SERVICE_DIR),
-        },
-        { type: "separator" },
-        {
-          label: "Update Spotlight Index",
-          click: () => rebuildSpotlightIndex(),
-        },
-      ],
-    },
+    ...(tools.length ? [{ label: "Tools", submenu: tools }] : []),
     {
       role: "help",
       submenu: [
@@ -427,13 +424,12 @@ async function buildWindow() {
     throw err;
   });
 
-  const isMac = process.platform === "darwin";
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 640,
-    titleBarStyle: "hiddenInset",
+    titleBarStyle: isMac ? "hiddenInset" : "default",
     trafficLightPosition: isMac ? { x: 16, y: 16 } : undefined,
     backgroundColor: isMac ? "#00000000" : "#0b0d10",
     vibrancy: isMac ? "under-window" : undefined,
@@ -512,7 +508,7 @@ async function buildWindow() {
 }
 
 ipcMain.on("cardvault:set-badge", (_event, count) => {
-  if (typeof app.setBadgeCount === "function") {
+  if (isMac && typeof app.setBadgeCount === "function") {
     app.setBadgeCount(Number.isFinite(count) && count > 0 ? count : 0);
   }
   setTrayBadge(count);
@@ -528,7 +524,8 @@ ipcMain.on("cardvault:open-external", (_event, url) => {
 app.whenReady().then(async () => {
   buildMenu();
   setupTray({
-    buildResourcesDir: path.join(projectRoot, "build"),
+    buildResourcesDir: isWindows && app.isPackaged ? process.resourcesPath : path.join(projectRoot, "build"),
+    cvAvailable,
     onOpenWindow: openMainWindow,
     onStartCv: startCvService,
     onStopCv: stopCvService,
@@ -548,5 +545,5 @@ app.on("before-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (!isMac) app.quit();
 });

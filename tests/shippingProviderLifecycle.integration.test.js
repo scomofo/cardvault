@@ -522,7 +522,7 @@ test("shipping automation blocks Canada Post native labels until shipment requir
   assert.doesNotMatch(retryAction.reason, /secret-provider-key|apiKey|api_key/);
 });
 
-test("shipping automation times out slow live provider label purchases", async (t) => {
+test("shipping automation treats a timed out label purchase as uncertain", async (t) => {
   const labelEndpoint = await startLabelEndpoint(({ res }) => {
     setTimeout(() => {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -557,7 +557,7 @@ test("shipping automation times out slow live provider label purchases", async (
   assert.equal(response.status, 200);
   const shipment = await response.json();
 
-  assert.equal(shipment.label_status, "failed");
+  assert.equal(shipment.label_status, "purchase_unknown");
   assert.equal(shipment.status, "exception");
   assert.equal(shipment.tracking_number, null);
 
@@ -577,7 +577,7 @@ test("shipping automation times out slow live provider label purchases", async (
   }
 });
 
-test("shipping automation records live provider label failures for retry", async (t) => {
+test("shipping automation holds an unavailable provider response for review", async (t) => {
   const labelEndpoint = await startLabelEndpoint(({ res }) => {
     res.writeHead(503, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "Carrier purchase endpoint unavailable" }));
@@ -607,7 +607,7 @@ test("shipping automation records live provider label failures for retry", async
   const shipment = await response.json();
 
   assert.equal(labelEndpoint.requests.length, 1);
-  assert.equal(shipment.label_status, "failed");
+  assert.equal(shipment.label_status, "purchase_unknown");
   assert.equal(shipment.status, "exception");
   assert.equal(shipment.tracking_number, null);
 
@@ -668,7 +668,7 @@ test("shipping automation truncates non-json live provider label errors", async 
   const shipment = await response.json();
 
   assert.equal(labelEndpoint.requests.length, 1);
-  assert.equal(shipment.label_status, "failed");
+  assert.equal(shipment.label_status, "purchase_unknown");
   assert.equal(shipment.status, "exception");
 
   const db = new Database(dbPath, { readonly: true });
@@ -776,4 +776,58 @@ test("static failure metadata cannot claim a live provider call occurred", async
   try {
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM listing_channel_events WHERE event_type = 'shipping_exception'").get().count, 0);
   } finally { db.close(); }
+});
+
+test("ambiguous label replies require review and a confirmed label replaces estimated postage once", async (t) => {
+  let providerStatus;
+  const endpoint = await startLabelEndpoint(({ res }) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      status: providerStatus, labelUrl: "labels/real.pdf", trackingNumber: "PROVIDER-1", shippingCost: 12,
+    }));
+  });
+  t.after(endpoint.close);
+  const { baseUrl, dbPath } = await startTestServer(t, { dirPrefix: "cardvault-label-review-" });
+  insertShippingProvider(dbPath, {
+    providerClient: "generic_http",
+    labelPurchaseUrl: endpoint.url,
+    rates: [{ service: "Local test shipping", countries: ["CA"], cost: 11 }],
+  });
+  assert.equal((await postJson(baseUrl, "/api/items", { id: "c", name: "Card", costBasis: 15 })).status, 201);
+  const sale = { id: "s", orderId: "o", cardId: "c", platform: "ebay", salePrice: 50, fees: 5, shippingCost: 2, date: "2026-01-03T11:00:00Z" };
+  const created = await postJson(baseUrl, "/api/sales/manual", sale);
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).sale.netProfit, 28);
+  const prepare = async (options) => {
+    const response = await postJson(baseUrl, "/api/automation/shipping/o", options);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const reviewed = { retry: true, confirmNoExistingLabel: true };
+  for (const [index, status] of [undefined, "success", "pending"].entries()) {
+    providerStatus = status;
+    const shipment = await prepare(index === 0 ? {} : reviewed);
+    assert.equal(shipment.label_status, "purchase_unknown");
+    assert.equal(shipment.tracking_number, null);
+    assert.equal(shipment.status, "exception");
+    assert.equal((await prepare({})).label_status, "purchase_unknown");
+    assert.equal((await prepare({ retry: true })).label_status, "purchase_unknown");
+    assert.equal(endpoint.requests.length, index + 1);
+    assert.equal((await postJson(baseUrl, "/api/orders/o/dispatch", { confirmed: true })).status, 409);
+  }
+  providerStatus = "purchased";
+  const purchased = await prepare(reviewed);
+  assert.equal(purchased.label_status, "purchased");
+  assert.equal(purchased.shipping_cost, 12);
+  assert.equal(purchased.tracking_number, "PROVIDER-1");
+  assert.equal((await prepare({})).id, purchased.id);
+  assert.equal(endpoint.requests.length, 4);
+  const replay = await postJson(baseUrl, "/api/sales/manual", sale);
+  assert.equal(replay.status, 200);
+  const saved = await replay.json();
+  assert.equal(saved.sale.trackingNumber, "PROVIDER-1");
+  assert.equal(saved.sale.shippingCost, 12);
+  assert.equal(saved.sale.netProfit, 18);
+  assert.equal(saved.item.profitRealized, 18);
+  assert.equal(saved.order.fulfillmentStatus, "pending");
 });

@@ -3,6 +3,7 @@ import { pickShippingProviderService } from "../../integrations/shipping/shippin
 import { shipmentStateFromService, shipmentFulfillmentStatus } from "../../integrations/shipping/shipmentState.js";
 import { SHIPPING_CLAIM_TTL_MS } from "../../integrations/shipping/purchaseTiming.js";
 import { uid } from "../../routes/shared.js";
+import { applyShippingCosts } from "./shippingLedger.js";
 
 function firstDefined(...values) {
   return values.find((value) => value != null && value !== "");
@@ -29,12 +30,8 @@ function syncOrderAndSaleShippingState(order, shipment) {
        ELSE ? END WHERE id = ?`,
     [fulfillmentStatus, order.id],
   );
-  if (shipment.label_status === "purchased") {
-    run(
-      `UPDATE sales SET shipping_cost = ?, tracking_number = COALESCE(?, tracking_number)
-       WHERE order_id = ? OR id = ?`,
-      [shipment.shipping_cost || 0, shipment.tracking_number || null, order.id, order.sale_id || ""],
-    );
+  if (shipment.label_status === "purchased" && shipment.status === "label_purchased") {
+    applyShippingCosts(order, { shippingCost: shipment.shipping_cost, trackingNumber: shipment.tracking_number });
   }
 }
 
@@ -87,7 +84,7 @@ async function prepareShipment(orderId, options = {}) {
   });
   const { order } = claim;
   if (claim.existing) {
-    syncOrderAndSaleShippingState(order, claim.existing);
+    runInImmediateTransaction(() => syncOrderAndSaleShippingState(order, claim.existing));
     return claim.existing;
   }
 
@@ -112,11 +109,10 @@ async function prepareShipment(orderId, options = {}) {
   return runInImmediateTransaction(() => {
     run(
       `UPDATE shipments SET carrier = ?, service_level = ?, package_type = ?, weight_oz = ?,
-       label_status = ?, tracking_number = ?, shipping_cost = ?, packaging_cost = ?,
+       label_status = ?, tracking_number = ?, shipping_cost = ?,
        purchased_at = ?, shipped_at = ?, label_url = ?, status = ?, provider = ? WHERE id = ?`,
       [service.carrier || null, service.service || null, packageType, weightOz,
         state.label_status, state.tracking_number, state.shipping_cost,
-        state.label_status === "purchased" ? 0.35 : 0,
         state.purchased_at, state.shipped_at, state.label_url, state.status,
         service.carrier || null, shipmentId],
     );

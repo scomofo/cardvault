@@ -1,16 +1,14 @@
 # Selling workflow safety
 
-This reliability pass keeps the existing Scan, Batch, Sales, and Orders screens.
-It does not implement the larger unified Batch Sell redesign or enable automatic
-marketplace publication. Default-branch data is not edited by developing this PR.
-
 ## Intake and recovery
 
-Both intake paths persist unfinished queues in IndexedDB on the current browser
-and device. The version-2 upgrade adds `batch_sessions` without clearing `images`.
-Scan results and Tools intake remain separate queues; they are not cross-device
-session sync. A photograph must finish its queue save before capture clears it.
-An unsaved frame still open in the camera is not a durable queued scan.
+Use **Home → Scan a batch** to capture a stack. **Batch** reopens the same queue on this device. IndexedDB keeps unfinished scans and photo pairs on the current browser. Finish the save before closing the app. The single-card Scan screen remains separate.
+
+Server reads update only the collections that returned valid rows. A failed read keeps the previous view. Use **Retry refresh** in Sales to try again. Edits are recorded locally before transmission. **Reconnect** checks for changes and retries outstanding work. If both copies changed, back up the local data and review both versions before choosing **Use server version**. Avoid editing the same card simultaneously on multiple devices.
+
+A JSON backup contains the eight record collections, profile and referenced card photos. Missing photos stop the backup. A connected restore verifies photo bytes and inserts missing rows in one database transaction. Conflicting photo IDs and overlapping sale links stop the restore. Uploaded photos can remain if a subsequent database write fails. Existing rows stay unchanged. An empty database also receives the profile. Reconnect before restoring linked sales and orders.
+
+For a complete recovery, quit CardVault, back up the SQLite database directory including its images and preserve the original browser profile. JSON excludes publication checks and history, channel events, order-line reservations, shipment records, labels, credentials, pending changes and unfinished batch sessions. Check existing marketplace activity and postage before acting on a JSON-only recovery.
 
 Saving removes only successfully persisted cards. Unidentified cards, review
 matches, failed identifications and failed saves remain. Stable intake IDs are
@@ -48,6 +46,10 @@ by itself or guarantee safety when someone incorrectly confirms a retry.
 Missing order results preserve existing channel states. Sync reconciliation
 blocks a sold/ended channel from reverting to active, revised, or draft.
 
+## Recording a sale
+
+Manual confirmation stores the sale, order, tracking and card state together. Retrying a lost reply reuses the same IDs. A manual entry records payment locally. Refresh eBay orders from Sales to check for payment changes or cancellations. A matched order with several cards shares a parcel, with one sale per card. Unpaid, unclear, refunded and cancelled orders stay out of the shipping queue. Reconcile historical refunds and ambiguous matches with the marketplace.
+
 ## Shipping and fulfillment
 
 | Evidence | Stored state | What it does not mean |
@@ -77,31 +79,9 @@ not generally converted into a side-effect-free probe in this change.
 
 ## Validation
 
-The final local candidate passes 461 Node tests, the production Vite build, and
-ESLint with zero errors (35 warnings remain). Tests cover mixed/partial batch
-saves, stable retry IDs, source/parallel retention, draft/live interpretation,
-terminal-state sync protection, overlapping eBay publishes, disconnects after an
-unknown publish, quote versus purchase versus dispatch, overlapping carrier calls,
-missing label artifacts, payment gates, explicit dispatch, and dispatch retries.
-Existing integration expectations that counted quotes as shipments or drafts as
-live inventory were updated to assert the safer behavior.
+Run `npm test`, `npm run lint` and `npm run build`. With Chrome installed, run `npm run test:browser` against that build. Set `CHROME_PATH` to use another Chromium executable. The browser suite uses temporary SQLite databases, local test photos and simulated failures.
 
-An attempted real Chromium smoke run could not navigate to the local app:
-`net::ERR_BLOCKED_BY_ADMINISTRATOR`. Browser interaction, camera use, iPhone Safari,
-and the packaged macOS app therefore remain unverified in this environment. No
-real eBay listings, postage purchases, or production account transactions were
-performed. Tests use temporary SQLite databases and simulated providers.
-
-Before merging, manually check a mixed batch through pause/reload/partial save,
-a local draft through publication review, and a paid order through preparation
-and explicit dispatch. Start with non-production integrations.
-
-## Deliberately separate follow-up work
-
-A single end-to-end Batch Sell screen, bulk approve/publish, a simpler task-first
-home screen, complete cost-basis/profit modeling, verified sold-data sourcing,
-automatic unknown-publication reconciliation, and wider marketplace expansion
-are not part of this reliability pass.
+Before live sales, check the [eBay sandbox procedure](eBay-Checked-Drafts.md), [batch recovery](Batch-Publish.md), physical camera access and the carrier account. An ambiguous label may require manual reconciliation with the provider.
 
 ## Release review follow-up
 

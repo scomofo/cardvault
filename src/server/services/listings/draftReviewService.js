@@ -24,9 +24,36 @@ export function assertDraftEditable(listing) {
   }
 }
 
+export function hasEbayPublicationEvidence(listing, channel) {
+  const stub = `ebay-${listing.id.slice(0, 12)}`;
+  const unresolved = ["publishing", "publish_unknown", "needs_review"];
+  if (channel && (unresolved.includes(channel.status) || ["active", "revised", "sold"].includes(channel.status)
+      || (channel.external_listing_id && channel.external_listing_id !== stub))) return true;
+  return listing.platform === "ebay" && (unresolved.includes(listing.publish_status)
+    || Boolean(listing.external_listing_id && listing.external_listing_id !== stub));
+}
+
+// The shared publisher checks siblings inside its immediate claim transaction.
+// Checked publication repeats the check immediately before submission.
+function hasEbaySibling(listing) {
+  if (!listing?.card_id) return false;
+  const siblings = all(`SELECT l.id,l.platform,l.status,l.publish_status,l.external_listing_id,
+      c.status AS channel_status,c.external_listing_id AS channel_external_id
+    FROM listings l LEFT JOIN listing_channels c ON c.listing_id=l.id AND c.marketplace='ebay'
+    WHERE l.card_id=? AND l.id<>?`, [listing.card_id, listing.id]);
+  return siblings.some((sibling) => {
+    if ((sibling.channel_status || sibling.status) === "ended") return false;
+    return hasEbayPublicationEvidence(sibling, {
+      status: sibling.channel_status, external_listing_id: sibling.channel_external_id,
+    });
+  });
+}
+
 export function ebayPublishReadiness(listing) {
   const item = listing?.card_id && get("SELECT * FROM user_items WHERE id = ?", [listing.card_id]);
   const issues = draftContentIssues(listing || {}, item || {});
+  if (item && get("SELECT 1 FROM ebay_order_lines WHERE item_id=?", [item.id])) issues.push("This card already belongs to an eBay order. Review it in Sales.");
+  if (hasEbaySibling(listing)) issues.push("Another eBay listing for this card is live or needs review. Check Sales and Seller Hub before publishing.");
   if (!item) issues.push("The linked card is missing.");
   if (item?.status === "sold" || item?.sale_status === "sold") issues.push("This card is already sold.");
   if (item?.type && item.type !== "sports") issues.push("Automatic eBay publication currently supports sports-card singles. Use the matching category in eBay for this card.");

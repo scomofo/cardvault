@@ -49,14 +49,22 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
       <div className="card-hero mb-12">
         <div className="flex justify-between items-center mb-10">
           <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Batch capture</h2>
-          <span className="badge badge-acc">{queue.length} saved scans</span>
+          <span className="badge badge-acc">{queue.length} cards in batch</span>
         </div>
         <Camera side={front ? "back" : "front"} continuous onCapture={capture}
-          onBusyChange={setCaptureBusy} disabled={saving} />
+          onBusyChange={setCaptureBusy} disabled={saving || !!back}
+          batchStatus={<div className="capture-progress">
+            <span role="status">
+              <strong>{queue.length} in batch</strong>
+              {saving ? "Saving pair…" : error ? "Save failed. Retry below." : front ? "Flip for the back" : queue.length ? "Ready for the next front" : "Start with the front"}
+            </span>
+            <button className="btn btn-outline btn-sm" disabled={busy || (!queue.length && !front)}
+              onClick={() => leave(true)}>Review batch</button>
+          </div>} />
         {error && <p role="alert" className="text-xs text-red mt-8">{error}</p>}
         {front && (
           <div className="mt-8 text-center">
-            <p className="text-xs mt-4" role="status">Front captured. Flip the card and press Space for the back, or save front only.</p>
+            <p className="text-xs mt-4" role="status">Flip the card and capture the back, or save the front only.</p>
             <div className="flex gap-8 justify-center mt-8">
               {!back && <button className="btn btn-ghost" disabled={busy} onClick={() => { setFront(null); setError(""); }}>Retake front</button>}
               <button className="btn btn-outline" disabled={busy} onClick={() => enqueue(back)}>{back ? "Retry saving photos" : "Save front only"}</button>
@@ -74,7 +82,7 @@ export default function BatchCaptureMode({ queue, onAddToQueue, onDone, onCancel
         {queue.map((item, index) => <BatchPhoto key={item.id} inlineImage={item.front} imageId={item.frontImgId} alt={"Saved card " + (index + 1)} />)}
       </div>
       <div className="flex gap-8">
-        <button className="btn btn-primary btn-lg flex-1" disabled={busy || (!queue.length && !front)} onClick={() => leave(true)}><IconCheck size={14} /> Review {queue.length + (front ? 1 : 0)} cards</button>
+        <button className="btn btn-primary btn-lg flex-1" disabled={busy || (!queue.length && !front)} onClick={() => leave(true)}><IconCheck size={14} /> Review {queue.length + (front ? 1 : 0)} {queue.length + (front ? 1 : 0) === 1 ? "card" : "cards"}</button>
         <button className="btn btn-ghost btn-lg" disabled={busy} onClick={() => leave(false)}>Save and pause</button>
       </div>
     </section>

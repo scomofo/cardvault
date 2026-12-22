@@ -12,21 +12,24 @@ import { getScanImageRejection, isScanImageExtension } from "../src/electron/sca
 const mainModuleUrl = new URL("../src/electron/main.js", import.meta.url).href;
 const mainSource = await readFile(new URL(mainModuleUrl), "utf8");
 
-function createHarness({ deferLoads = false } = {}) {
+function createHarness({ deferLoads = false, platform = "darwin", packaged = false, argv = [] } = {}) {
   const windows = [];
+  const listeners = [];
   const app = new EventEmitter();
   Object.assign(app, {
     name: "CardVault", ready: true, quitCalls: 0,
     setName() {}, requestSingleInstanceLock: () => true,
     getPath: () => "/tmp/cardvault-native-test", isDefaultProtocolClient: () => true,
-    isReady: () => app.ready, whenReady: () => ({ then() {} }),
+    isPackaged: packaged, setAppUserModelId(id) { app.modelId = id; },
+    isReady: () => app.ready, whenReady: () => ({ then(fn) { app.launch = fn; } }),
     quit: () => { app.quitCalls += 1; },
   });
 
   class BrowserWindow extends EventEmitter {
     static getAllWindows() { return windows.filter((window) => !window.destroyed); }
-    constructor() {
+    constructor(options) {
       super();
+      this.options = options;
       this.destroyed = false;
       this.loading = true;
       this.messages = [];
@@ -66,7 +69,8 @@ function createHarness({ deferLoads = false } = {}) {
   const Menu = { buildFromTemplate: (template) => template, setApplicationMenu: (menu) => { Menu.current = menu; } };
   const context = vm.createContext({
     mainModuleUrl, app, BrowserWindow, Menu, path, fileURLToPath, pathToFileURL,
-    process: { platform: "darwin", env: { CARDVAULT_DEV_URL: "http://127.0.0.1:3000" } },
+    process: { platform, argv, resourcesPath: "C:\\CardVault\\resources", env: { HOST: "0.0.0.0", CARDVAULT_DEV_URL: "http://127.0.0.1:3000" } },
+    mockServer: { startServer(options) { listeners.push(options); return Promise.resolve(); } },
     existsSync: () => false, mkdirSync() {}, copyFileSync() {},
     statSync: () => ({ isFile: () => true, size: 10 }),
     readFile: (_file, callback) => callback(null, Buffer.from("card-image")),
@@ -74,15 +78,59 @@ function createHarness({ deferLoads = false } = {}) {
     getScanImageRejection, isScanImageExtension,
     shell: {}, dialog: { showErrorBox: (_title, message) => { assert.fail(message); } },
     ipcMain: new EventEmitter(), Notification: { isSupported: () => false },
-    setupTray() {}, refreshTray() {}, setTrayBadge() {}, destroyTray() {},
+    setupTray(options) { app.trayOptions = options; }, refreshTray() {}, setTrayBadge() {}, destroyTray() {},
     setTimeout() {}, console,
   });
   // Execute the real main-process code with native imports replaced by test
   // doubles. This exercises lifecycle behavior on Linux without claiming to
   // run Electron or macOS, and never touches the user's data or filesystem.
-  vm.runInContext(mainSource.replace(/^import .*;\n/gm, "").replaceAll("import.meta.url", "mainModuleUrl"), context);
-  return { context, app, windows, Menu };
+  vm.runInContext(mainSource.replace(/^import .*;\n/gm, "")
+    .replaceAll("import.meta.url", "mainModuleUrl")
+    .replace(/await import\(pathToFileURL\(.*?\)\.href\)/, "mockServer"), context);
+  return { context, app, windows, Menu, listeners };
 }
+
+test("packaged Windows launch keeps the API local and uses native controls and menus", async () => {
+  const { app, windows, Menu, listeners } = createHarness({
+    platform: "win32", packaged: true, argv: ["CardVault.exe", "cardvault://card/windows-card"],
+  });
+  await app.launch();
+  assert.equal(app.modelId, "com.scottmorley.cardvault");
+  assert.equal(listeners.length, 1);
+  assert.equal(listeners[0].host, "127.0.0.1");
+  assert.equal(windows[0].url, "http://127.0.0.1:3001");
+  assert.equal(windows[0].options.titleBarStyle, "default");
+  assert.equal(app.trayOptions.buildResourcesDir, "C:\\CardVault\\resources");
+  assert.deepEqual(windows[0].messages, [["cardvault:deep-link", "cardvault://card/windows-card"]]);
+  const actions = Menu.current.flatMap((item) => item.submenu);
+  assert.ok(actions.every((item) => !/Spotlight|Card Detection/.test(item.label)));
+  actions.find((item) => item.label === "Settings…").click();
+  assert.deepEqual(windows[0].messages.at(-1), ["cardvault:deep-link", "cardvault://settings"]);
+  windows[0].close();
+  assert.equal(app.quitCalls, 1);
+});
+
+test("Windows tray uses the packaged icon and tooltip without Mac-only APIs", async () => {
+  const { app, windows, Menu } = createHarness({ platform: "win32", packaged: true });
+  await app.launch();
+  const source = await readFile(new URL("../src/electron/tray.js", import.meta.url), "utf8");
+  class Tray extends EventEmitter {
+    setToolTip(value) { this.tooltip = value; }
+    setContextMenu(menu) { this.menu = menu; }
+  }
+  const context = vm.createContext({
+    Tray, Menu, process: { platform: "win32" }, path: path.win32,
+    existsSync: (file) => file === "C:\\CardVault\\resources\\icon.ico",
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
+  });
+  vm.runInContext(source.replace(/^import .*;\n/gm, "").replace(/^export /gm, ""), context);
+  const tray = context.setupTray(app.trayOptions);
+  context.setTrayBadge(2);
+  assert.equal(tray.tooltip, "CardVault 2");
+  assert.ok(tray.menu.every((item) => !/Card Detection/.test(item.label)));
+  tray.emit("click");
+  assert.equal(windows[0].focused, true);
+});
 
 test("macOS tray can reopen the window after Cmd+W without quitting the app", async () => {
   const { context, windows, app } = createHarness();

@@ -1,8 +1,6 @@
 # Batch Sell v1 — reviewed drafts, not live publication
 
-This change builds on the selling safety pass in PR #26. It connects the two
-former batch entry points to one selling queue, accessible through **Sell**,
-**Start / resume selling batch**, Scan's batch button, and the old Tools route.
+Open **Home → Scan a batch** to photograph cards or **Batch** to add photos, choose existing cards and resume unfinished work on this device. The older Tools route opens the same queue.
 Single-card scanning and the existing Sales publishing controls remain separate.
 
 ## Workflow

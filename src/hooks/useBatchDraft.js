@@ -81,8 +81,11 @@ export function useBatchDraft() {
         !saveData("listings", mergeRecord(loadData("listings", latest.listings), result.listing))) {
       throw new Error("Local storage is full. The queued card and stable draft ID have been retained.");
     }
-    latest.setCatalog((previous) => mergeRecord(previous, result.item));
-    latest.setListings((previous) => mergeRecord(previous, result.listing));
+    if (latest.useServer) latest.hydrateCollections({ catalog: [result.item], listings: [result.listing] }, { merge: true });
+    else {
+      latest.setCatalog((previous) => mergeRecord(previous, result.item));
+      latest.setListings((previous) => mergeRecord(previous, result.listing));
+    }
     return result;
   }
 

@@ -254,3 +254,44 @@ test("publication recovery requires explicit confirmation and preserves active c
   assert.equal(get("SELECT id FROM ebay_listing_checks WHERE id=?", [receipt.id]), undefined);
   assert.equal(get("SELECT COUNT(*) AS count FROM listing_channel_events WHERE event_type='publication_review'").count, 1);
 });
+
+test("two checked drafts for one card cannot submit overlapping, live or uncertain eBay listings", async (t) => {
+  const { service } = await fixture(t);
+  run("INSERT INTO listings(id,card_id,platform,status,listing_title,listing_description,start_price,shipping) SELECT 'other',card_id,platform,status,listing_title,listing_description,start_price,shipping FROM listings WHERE id='draft'");
+  const first = await service.check("draft"), other = await service.check("other");
+  const adapter = getMarketplaceAdapter("ebay");
+  const originalPublish = adapter.publish, originalConnected = adapter.isConnected;
+  t.after(() => { adapter.publish = originalPublish; adapter.isConnected = originalConnected; });
+  adapter.isConnected = () => true;
+  const calls = [];
+  let rejectFirst;
+  adapter.publish = async (listing, approval) => {
+    const checked = await service.authorize(listing.id, approval);
+    checked.beforeSend();
+    calls.push(listing.id);
+    if (listing.id === "draft") return new Promise((_, reject) => { rejectFirst = reject; });
+    return { externalListingId: "242424", status: "active" };
+  };
+  const publishing = publishListingToMarketplace("draft", "ebay", options(first));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof rejectFirst, "function");
+  await assert.rejects(publishListingToMarketplace("other", "ebay", options(other)), /another eBay listing/i);
+  rejectFirst(new Error("response lost"));
+  await assert.rejects(publishing, /response lost/);
+  await assert.rejects(service.check("other"), /another eBay listing/i);
+  await assert.rejects(publishListingToMarketplace("other", "ebay", options(other)), /another eBay listing/i);
+  assert.deepEqual(calls, ["draft"]);
+  recoverEbayDraft("draft", true);
+  await publishListingToMarketplace("other", "ebay", options(other));
+  await assert.rejects(service.check("draft"), /another eBay listing/i);
+  assert.deepEqual(calls, ["draft", "other"]);
+});
+
+test("a sibling claim after authorization stops the final eBay create guard", async (t) => {
+  const { service } = await fixture(t);
+  const receipt = await service.check("draft");
+  const checked = await service.authorize("draft", options(receipt));
+  run("INSERT INTO listings(id,card_id,platform,status,publish_status) VALUES ('second','card','ebay','draft','publishing')");
+  assert.throws(() => checked.beforeSend(), /another eBay listing/i);
+  assert.equal(get("SELECT used_at FROM ebay_listing_checks WHERE id=?", [receipt.id]).used_at, null);
+});

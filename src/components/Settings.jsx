@@ -1,17 +1,17 @@
 import { useMemo, useRef, useState, useEffect } from "react";
 import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
-import { apiPath } from "../lib/apiBase";
 import { fmtShort } from "../lib/utils";
 import {
-  automationAPI, marketplacesAPI, feeModelsAPI, listingTemplatesAPI,
+  automationAPI, marketplacesAPI, feeModelsAPI, listingTemplatesAPI, imagesAPI, migrateAPI,
   itemsAPI, salesAPI, ordersAPI, listingsAPI, purchasesAPI, tradesAPI, watchlistAPI, gradingsAPI, settingsAPI,
 } from "../lib/api";
 import { PLATFORMS, PLATFORM_FEES } from "../lib/constants";
 import { clearFeeModelCache } from "../hooks/useFeeModels";
-import { createBackupPayload, normalizeBackupState } from "../lib/backupState";
+import { createBackupPayload, missingBackupRecords, normalizeBackupState } from "../lib/backupState";
 import { genSalesCSV } from "../lib/exports";
-import { clearAllImages, exportAllImages, importAllImages } from "../lib/storage";
+import { collectBackupImages, restorePhotos, validateRestore } from "../lib/collectionPhotos";
+import { clearAllImages, exportAllImages, importAllImages, loadImage } from "../lib/storage";
 import { IconDownload, IconUpload, IconTrash, IconBarChart, IconCheck, IconZap, IconPlus, Spinner } from "./Icons";
 
 import ApiKeySection from "./settings/ApiKeySection";
@@ -27,8 +27,7 @@ function MacAppSection() {
   useEffect(() => {
     if (!isMacApp) return;
     let active = true;
-    fetch(apiPath("/settings"))
-      .then((r) => (r.ok ? r.json() : {}))
+    settingsAPI.get()
       .then((settings) => {
         if (!active) return;
         setAutostartCv(settings?.cv_service_autostart === "true");
@@ -41,12 +40,7 @@ function MacAppSection() {
   const updateAutostart = async (next) => {
     setAutostartCv(next);
     try {
-      const res = await fetch(apiPath("/settings"), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cv_service_autostart: next ? "true" : "false" }),
-      });
-      if (!res.ok) throw new Error(`status ${res.status}`);
+      await settingsAPI.update({ cv_service_autostart: next ? "true" : "false" });
       toast.success(next ? "Card detection will auto-start with CardVault" : "Auto-start disabled");
     } catch (e) {
       setAutostartCv(!next);
@@ -497,10 +491,11 @@ export default function Settings() {
   const {
     catalog, setCatalog, sales, setSales, orders, setOrders, listings, setListings, purchases, setPurchases, trades, setTrades,
     watchlist, setWatchlist, gradings, setGradings,
-    userName, setUserName, shipFrom, setShipFrom, useServer,
+    userName, setUserName, shipFrom, setShipFrom, useServer, flushSync, hydrateCollections,
   } = useData();
   const toast = useToast();
   const restoreRef = useRef(null);
+  const [transferring, setTransferring] = useState(false);
 
   const totalVal = useMemo(() => catalog.filter((c) => c.status !== "sold").reduce((s, c) => s + (parseFloat(c.priceEstimate?.mid) || 0), 0), [catalog]);
   const totalCost = useMemo(() => catalog.reduce((s, c) => s + (parseFloat(c.costBasis) || 0), 0), [catalog]);
@@ -531,12 +526,9 @@ export default function Settings() {
   const clearAll = async () => {
     if (!window.confirm("Delete ALL data? This cannot be undone.")) return;
 
+    const status = await flushSync();
+    if (status.pendingCount) { toast.error("Resolve pending changes before clearing data."); return; }
     if (useServer) {
-      // Delete server-side first and wait for it: the sync engine's 500ms
-      // debounce has no flush-on-unmount, so clearing local state and
-      // trusting it to catch up could leave server data intact if the user
-      // navigates away right after this — while the toast already says
-      // everything is gone.
       const results = await Promise.allSettled([
         ...catalog.map((c) => itemsAPI.delete(c.id)),
         ...sales.map((s) => salesAPI.delete(s.id)),
@@ -559,16 +551,10 @@ export default function Settings() {
       }
     }
 
-    setCatalog([]);
-    setSales([]);
-    setOrders([]);
-    setListings([]);
-    setPurchases([]);
-    setTrades([]);
-    setWatchlist([]);
-    setGradings([]);
+    hydrateCollections({ catalog: [], sales: [], orders: [], listings: [], purchases: [], trades: [], watchlist: [], gradings: [] });
     setUserName("");
     setShipFrom("");
+    await flushSync();
     const keysToRemove = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
@@ -580,51 +566,67 @@ export default function Settings() {
   };
 
   const backupData = async () => {
-    const images = await exportAllImages().catch(() => ({}));
-    const data = createBackupPayload({
-      catalog,
-      sales,
-      orders,
-      listings,
-      purchases,
-      trades,
-      watchlist,
-      gradings,
-      userName,
-      shipFrom,
-      images,
-    });
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = `cardvault-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-    URL.revokeObjectURL(url);
-    toast.success("Backup downloaded");
+    setTransferring(true);
+    try {
+      const images = await collectBackupImages(catalog, await exportAllImages(), useServer ? imagesAPI : null);
+      const data = createBackupPayload({
+        catalog, sales, orders, listings, purchases, trades, watchlist, gradings, userName, shipFrom, images,
+      });
+      const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `cardvault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success("Backup downloaded");
+    } catch (error) {
+      toast.error(`Backup failed. ${error.message}`);
+    } finally { setTransferring(false); }
   };
 
-  const restoreData = (e) => {
-    const file = e.target.files?.[0]; if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const data = JSON.parse(reader.result);
-        if (!data._cardvaultBackup) { toast.error("Not a valid CardVault backup file"); return; }
-        if (!window.confirm("Restore backup? This will replace all current data.")) return;
-        const normalized = normalizeBackupState(data);
-        await importAllImages(normalized.images).catch(() => {});
-        setCatalog(normalized.catalog);
-        setSales(normalized.sales);
-        setOrders(normalized.orders);
-        setListings(normalized.listings);
-        setPurchases(normalized.purchases);
-        setTrades(normalized.trades);
-        setWatchlist(normalized.watchlist);
-        setGradings(normalized.gradings);
-        setUserName(normalized.userName);
-        setShipFrom(normalized.shipFrom);
-        toast.success("Backup restored");
-      } catch { toast.error("Failed to parse backup file"); }
-    };
-    reader.readAsText(file); e.target.value = "";
+  const restoreData = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setTransferring(true);
+    try {
+      const data = JSON.parse(await file.text());
+      validateRestore(data);
+      const normalized = normalizeBackupState(data);
+      const { userName: name, shipFrom: address, images: _images, ...records } = normalized;
+      const status = await flushSync();
+      if (status.pendingCount || status.storageError) throw new Error("Resolve pending changes before restoring a backup.");
+      const current = { catalog, sales, orders, listings, purchases, trades, watchlist, gradings };
+      const empty = Object.values(current).every((list) => !list.length);
+      const additions = missingBackupRecords(records, current);
+      if (!useServer && additions.sales.some((sale) => sale.orderId)) {
+        throw new Error("Connect to the server to restore linked sales and orders together.");
+      }
+      const prompt = empty ? `Restore ${records.catalog.length} cards and their records?`
+        : `Restore ${additions.catalog.length} missing cards and other missing records? Existing records and profile settings will stay unchanged.`;
+      if (!window.confirm(prompt)) return;
+      await restorePhotos(normalized, useServer ? imagesAPI : null, importAllImages, loadImage);
+      if (useServer) {
+        // Each row must be inserted exactly once in the same transaction.
+        // A conflicting ID created during the upload rolls back the restore.
+        const options = empty ? { userName: name, shipFrom: address, restoreEmpty: true } : { restoreMissing: true };
+        await migrateAPI.send({ ...additions, ...options });
+        hydrateCollections(additions, { merge: true });
+      } else {
+        const setters = { purchases: setPurchases, catalog: setCatalog, listings: setListings, sales: setSales,
+          orders: setOrders, trades: setTrades, watchlist: setWatchlist, gradings: setGradings };
+        for (const [key, setRows] of Object.entries(setters)) {
+          if (additions[key].length) setRows((prior) => [...prior, ...additions[key]]);
+        }
+      }
+      if (empty) { setUserName(name); setShipFrom(address); }
+      const result = await flushSync();
+      if (result.storageError || (useServer && result.pendingCount)) throw new Error("Some records could not be saved. Check sync before continuing.");
+      toast.success(useServer ? (empty ? "Backup restored" : "Missing records restored. Existing records kept.") : "Restored on this device. Reconnect to sync.");
+    } catch (error) {
+      toast.error(`Restore incomplete. ${error.message}`);
+    } finally { setTransferring(false); }
   };
 
   const exportSalesCSV = () => {
@@ -743,16 +745,16 @@ export default function Settings() {
       <div className="card mb-12">
         <div className="lbl">Backup & Restore</div>
         <div className="flex gap-8 mt-8">
-          <button className="btn btn-primary btn-sm" onClick={backupData}><IconDownload size={12} /> Backup</button>
-          <button className="btn btn-outline btn-sm" onClick={() => restoreRef.current?.click()}><IconUpload size={12} /> Restore</button>
+          <button className="btn btn-primary btn-sm" disabled={transferring} onClick={backupData}><IconDownload size={12} /> Backup</button>
+          <button className="btn btn-outline btn-sm" disabled={transferring} onClick={() => restoreRef.current?.click()}><IconUpload size={12} /> Restore</button>
           <input ref={restoreRef} type="file" accept=".json" style={{ display: "none" }} onChange={restoreData} />
         </div>
-        <div className="text-xxs text-dim mt-6">Backup exports app data and scanned images as JSON. Restore replaces current data.</div>
+        <div className="text-xxs text-dim mt-6">{transferring ? "Checking records and photos…" : "JSON includes your collections and card photos. Keep a separate database backup for marketplace history, shipping labels and connections."}</div>
       </div>
 
       <div className="card" style={{ borderColor: "var(--red-brd)" }}>
         <div className="lbl" style={{ color: "var(--red)" }}>Danger Zone</div>
-        <button className="btn btn-danger btn-sm mt-6" onClick={clearAll}><IconTrash size={12} /> Clear All Data</button>
+        <button className="btn btn-danger btn-sm mt-6" disabled={transferring} onClick={clearAll}><IconTrash size={12} /> Clear All Data</button>
       </div>
     </div>
   );

@@ -2,7 +2,7 @@ import { all, get, run, runInImmediateTransaction } from "../database.js";
 import { LISTING_FIELD_MAP, ITEM_FIELD_MAP } from "../mappers/fieldMaps.js";
 import { requireProtectedConfigWrite } from "../auth.js";
 import { requireJsonBody } from "../validation/common.js";
-import { ebayPublishReadiness, saveDraftReview } from "../services/listings/draftReviewService.js";
+import { ebayPublishReadiness, hasEbayPublicationEvidence, saveDraftReview } from "../services/listings/draftReviewService.js";
 import { getEbayStatus } from "../integrations/ebay/ebayAuth.js";
 import {
   json,
@@ -24,6 +24,15 @@ function derivePublishStatus(status, fallback = null) {
     return normalized;
   }
   return fallback;
+}
+
+// Local notes can change during a provider request, but a delayed create
+// or edit cannot move the claim to another physical card or undo a reprice.
+function protectEbayListing(existing, updates) {
+  const channel = get("SELECT status,external_listing_id FROM listing_channels WHERE listing_id=? AND marketplace='ebay'", [existing.id]);
+  if (!hasEbayPublicationEvidence(existing, channel)) return false;
+  for (const key of Object.keys(updates)) if (key !== "notes") delete updates[key];
+  return true;
 }
 
 export function registerListingRoutes(app) {
@@ -73,6 +82,7 @@ export function registerListingRoutes(app) {
         ? get("SELECT * FROM listings WHERE id = ?", [body.id])
         : null;
       if (existing) {
+        protectEbayListing(existing, body);
         const merged = { ...existing, ...body };
         // Terminal statuses are server-set (marketplace sync marks sales); a
         // stale create-retry must not revive a sold/ended listing.
@@ -177,7 +187,7 @@ export function registerListingRoutes(app) {
       const existing = get("SELECT * FROM listings WHERE id = ?", [req.params.id]);
       if (!existing) return res.status(404).json({ error: "Listing not found" });
       const updates = toSnake(req.body);
-      const channelBacked = Boolean(get("SELECT id FROM listing_channels WHERE listing_id = ? LIMIT 1", [existing.id]));
+      const channelBacked = protectEbayListing(existing, updates) || Boolean(get("SELECT id FROM listing_channels WHERE listing_id = ? LIMIT 1", [existing.id]));
       if (channelBacked) {
         // A delayed sync must not reset provider-confirmed or uncertain state.
         for (const key of ["publish_status", "publish_error", "external_listing_id", "last_sync_at", "status", "sold_price", "sold_date"]) delete updates[key];
@@ -251,6 +261,10 @@ export function registerListingRoutes(app) {
     try {
       const existing = get("SELECT * FROM listings WHERE id = ?", [req.params.id]);
       if (!existing) return res.status(404).json({ error: "Listing not found" });
+      const channel = get("SELECT status,external_listing_id FROM listing_channels WHERE listing_id=? AND marketplace='ebay'", [existing.id]);
+      if (hasEbayPublicationEvidence(existing, channel) && !["ended", "sold"].includes(channel?.status || existing.status)) {
+        return res.status(409).json({ error: "End or resolve the eBay listing before deleting it." });
+      }
       runInImmediateTransaction(() => {
         run("DELETE FROM listings WHERE id = ?", [req.params.id]);
         if (existing.card_id) {

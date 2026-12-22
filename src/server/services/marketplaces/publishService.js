@@ -302,6 +302,7 @@ function getListingForMarketplace(listingId, marketplace) {
     channel,
     listing: {
       ...listing,
+      channel_status: channel?.status,
       external_listing_id: externalListingId,
       externalListingId,
     },
@@ -436,42 +437,49 @@ export function recoverEbayDraft(listingId, confirmed) {
   });
 }
 
+function assertEbayChangeAllowed(listing) {
+  const locked = ["sold", "ended", "publishing", "publish_unknown", "needs_review"];
+  if ([listing.status, listing.channel_status, listing.publish_status].some((status) => locked.includes(status))
+      || get("SELECT 1 FROM ebay_order_lines WHERE listing_id=?", [listing.id])) {
+    throw Object.assign(new Error("This listing is closed or needs order or publication review. Refresh Sales."), { status: 409 });
+  }
+}
+
+// A sale can arrive while the provider request is in flight. Re-read state
+// before committing the acknowledged price, event and aggregate together.
+function persistMarketplaceChange(listingId, marketplace, action, result) {
+  return runInImmediateTransaction(() => {
+    if (marketplace === "ebay") {
+      const { listing } = getListingForMarketplace(listingId, marketplace);
+      assertEbayChangeAllowed(listing);
+      if (action === "revise") {
+        run("UPDATE listings SET start_price=? WHERE id=?", [result.startPrice, listingId]);
+      }
+    }
+    const channelId = upsertChannel({
+      listingId, marketplace, externalListingId: result.externalListingId,
+      status: result.status, payload: result.payload,
+    });
+    addChannelEvent(channelId, action, result.status, result);
+    refreshListingAggregateState(listingId, { syncedAt: result.syncedAt });
+    if (action === "revise") run("UPDATE listings SET publish_error=NULL WHERE id=?", [listingId]);
+    return get("SELECT * FROM listing_channels WHERE id=?", [channelId]);
+  });
+}
+
 export async function reviseListingOnMarketplace(listingId, marketplace, overrides = {}) {
   const { listing, channel } = getListingForMarketplace(listingId, marketplace);
   assertHandoffNotLocked(marketplace, channel, "revise");
-
-  const adapter = getMarketplaceAdapter(marketplace);
-  const result = await adapter.revise(listing, overrides);
-  const channelId = upsertChannel({
-    listingId,
-    marketplace,
-    externalListingId: result.externalListingId,
-    status: result.status,
-    payload: result.payload,
-  });
-  addChannelEvent(channelId, "revise", result.status, result);
-  refreshListingAggregateState(listingId, { syncedAt: result.syncedAt });
-  run(`UPDATE listings SET publish_error = NULL WHERE id = ?`, [listingId]);
-
-  return get(`SELECT * FROM listing_channels WHERE id = ?`, [channelId]);
+  if (marketplace === "ebay") assertEbayChangeAllowed(listing);
+  const result = await getMarketplaceAdapter(marketplace).revise(listing, overrides);
+  return persistMarketplaceChange(listingId, marketplace, "revise", result);
 }
 
 export async function endListingOnMarketplace(listingId, marketplace) {
   const { listing } = getListingForMarketplace(listingId, marketplace);
-
-  const adapter = getMarketplaceAdapter(marketplace);
-  const result = await adapter.end(listing);
-  const channelId = upsertChannel({
-    listingId,
-    marketplace,
-    externalListingId: result.externalListingId,
-    status: result.status,
-    payload: result.payload,
-  });
-  addChannelEvent(channelId, "end", result.status, result);
-  refreshListingAggregateState(listingId, { syncedAt: result.syncedAt });
-
-  return get(`SELECT * FROM listing_channels WHERE id = ?`, [channelId]);
+  if (marketplace === "ebay") assertEbayChangeAllowed(listing);
+  const result = await getMarketplaceAdapter(marketplace).end(listing);
+  return persistMarketplaceChange(listingId, marketplace, "end", result);
 }
 
 export function updateMarketplaceHandoffStatus({ listingId, marketplace, status, submissionReference, note }) {

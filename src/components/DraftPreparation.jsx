@@ -10,7 +10,7 @@ import { useFeeModels } from "../hooks/useFeeModels";
 import { estimateDraftOutcome } from "../lib/sellingEstimate";
 
 export default function DraftPreparation({ cards, onNavigate, onWorkStarted }) {
-  const { catalog, listings, orders, setCatalog, setListings, useServer } = useData();
+  const { catalog, listings, orders, setCatalog, setListings, useServer, hydrateCollections } = useData();
   const { getFeeRate } = useFeeModels(useServer);
   const [restored] = useState(() => loadData("seller_preparation", {}));
   const [selected, setSelected] = useState(new Set(restored.selected || []));
@@ -24,8 +24,6 @@ export default function DraftPreparation({ cards, onNavigate, onWorkStarted }) {
   const ids = useRef(new Map(loadData("seller_draft_ids", [])));
   const saving = useRef(false);
   const mounted = useRef(true);
-  const latest = useRef({ catalog, listings });
-  latest.current = { catalog, listings };
   const priceFor = (card) => prices[card.id] ?? proposedListingPrice(card);
   const reviewedCard = (card) => ({ ...card, condition: conditions[card.id] ?? card.condition });
   const selectedCards = cards.filter((card) => selected.has(card.id));
@@ -71,14 +69,13 @@ export default function DraftPreparation({ cards, onNavigate, onWorkStarted }) {
         persistIds: (entries) => { if (!saveData("seller_draft_ids", entries)) throw new Error("Cannot save retry information on this device. Free some storage before saving drafts."); },
         onSaved: (listing, card) => {
           if (!mounted.current) throw new Error("Return to Prepare cards to recover this draft.");
-          const nextCatalog = latest.current.catalog.map((entry) => entry.id === card.id ? { ...entry, condition: card.condition } : entry);
-          const nextListings = [listing, ...latest.current.listings.filter((entry) => entry.id !== listing.id)];
-          if (!saveData("catalog", nextCatalog) || !saveData("listings", nextListings)) {
-            throw new Error(useServer ? "Draft reached the server, but this device could not save it. Free storage and retry to recover the same draft." : "Draft could not be saved on this device. Free storage and retry.");
+          // Update only the reviewed card. The rendered collection may also
+          // contain pending sale previews that must never become generic edits.
+          if (useServer) hydrateCollections({ catalog: [card], listings: [listing] }, { merge: true });
+          else {
+            setCatalog((prior) => prior.map((row) => row.id === card.id ? { ...row, condition: card.condition } : row));
+            setListings((prior) => [listing, ...prior.filter((row) => row.id !== listing.id)]);
           }
-          latest.current = { catalog: nextCatalog, listings: nextListings };
-          setCatalog(nextCatalog);
-          setListings(nextListings);
         },
       });
       if (!mounted.current) return;

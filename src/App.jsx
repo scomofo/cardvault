@@ -4,6 +4,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { DataProvider, useData } from "./lib/DataContext";
 import { IconCamera, IconCards, IconDollar, IconTools, IconSettings, IconBarChart, Spinner } from "./components/Icons";
 import GlobalSearch from "./components/GlobalSearch";
+import SyncStatus from "./components/SyncStatus";
 import LandingView from "./components/LandingView.jsx";
 import { fetchMe, logout, clearToken } from "./lib/authApi.js";
 import DashboardView from "./components/DashboardView";
@@ -23,11 +24,11 @@ import "./styles/app.css";
 import "./styles/catalog.css";
 
 const NAV = [
-  { v: "dashboard", l: "Sell", Icon: IconBarChart },
+  { v: "dashboard", l: "Home", Icon: IconBarChart },
   { v: "scan", l: "Scan", Icon: IconCamera },
   { v: "cards", l: "Cards", Icon: IconCards },
   { v: "sales", l: "Sales", Icon: IconDollar },
-  { v: "sell", l: "Sell", Icon: IconTools },
+  { v: "sell", l: "Batch", Icon: IconTools },
   { v: "more", l: "More", Icon: IconSettings },
 ];
 
@@ -92,19 +93,43 @@ function ToolsView({ tab, setTab, focus, onFocusConsumed, onNavigate }) {
   );
 }
 
-function AppContent() {
+function Session() {
+  const [attempt, setAttempt] = useState(0);
+  const [auth, setAuth] = useState(null);
+  const retry = () => { setAuth(null); setAttempt((value) => value + 1); };
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMe().then((result) => {
+      if (!result.ok || typeof result.data?.authenticated !== "boolean") throw new Error("Session unavailable");
+      if (!cancelled) setAuth(result.data);
+    }).catch(() => { if (!cancelled) setAuth({ error: true }); });
+    return () => { cancelled = true; };
+  }, [attempt]);
+
+  if (!auth) return <div className="flex justify-center mt-40"><Spinner size={32} /></div>;
+  if (auth.error) return (
+    <main className="card mt-40" role="alert">
+      <p>Couldn’t reach the CardVault server. Check the connection and try again.</p>
+      <button className="btn btn-primary" onClick={retry}>Retry connection</button>
+    </main>
+  );
+  if (!auth.authenticated) return <LandingView setupRequired={auth.setupRequired} onLogin={retry} />;
+  return (
+    <DataProvider>
+      <AppContent authState={auth} onSignedOut={() => setAuth({ authenticated: false })} />
+    </DataProvider>
+  );
+}
+
+function AppContent({ authState, onSignedOut }) {
   const [view, setView] = useState("dashboard");
   const [toolsTab, setToolsTab] = useState("batch");
   const [online, setOnline] = useState(navigator.onLine);
-  const [authState, setAuthState] = useState(null);
   // Record-level navigation target ({ type, id }); consumed by the view it
   // lands on (same pattern as pendingScanImage).
   const [pendingFocus, setPendingFocus] = useState(null);
-  const { catalog, userName } = useData();
-
-  useEffect(() => {
-    fetchMe().then((r) => setAuthState(r.data));
-  }, []);
+  const { catalog, userName, loading } = useData();
 
   const handleNavigate = (target) => {
     if (target?.view === "tools" && target?.toolsTab === "batch") target = { ...target, view: "sell" };
@@ -175,22 +200,7 @@ function AppContent() {
     return off;
   }, []);
 
-  if (authState === null) {
-    return (
-      <div className="flex justify-center mt-40">
-        <Spinner size={32} />
-      </div>
-    );
-  }
-
-  if (authState?.authenticated === false) {
-    return (
-      <LandingView
-        setupRequired={authState.setupRequired}
-        onLogin={() => fetchMe().then((r) => setAuthState(r.data))}
-      />
-    );
-  }
+  if (loading) return <div className="flex justify-center mt-40"><Spinner size={32} /></div>;
 
   return (
     <div className="app-shell">
@@ -209,9 +219,7 @@ function AppContent() {
           {userName && <span className="text-xs text-dim" style={{ letterSpacing: ".5px" }}>{userName}</span>}
           {authState?.mode !== "open" && (
             <button className="btn btn-ghost btn-sm" onClick={async () => {
-              await logout();
-              clearToken();
-              setAuthState({ authenticated: false });
+              try { await logout(); } finally { clearToken(); onSignedOut(); }
             }}>
               Sign Out
             </button>
@@ -223,6 +231,7 @@ function AppContent() {
       </header>
 
       <main>
+        <SyncStatus />
         {/* Keyed by view so a crash is contained to the tab it happened on —
             switching tabs remounts a fresh boundary instead of carrying the
             error state into an unrelated view, and the header/nav above stay
@@ -230,7 +239,7 @@ function AppContent() {
         <ErrorBoundary key={view} fullScreen={false}>
           <Suspense fallback={<div className="flex justify-center mt-20"><Spinner size={28} /></div>}>
             {view === "dashboard" && <DashboardView onNavigate={handleNavigate} />}
-            {view === "sell" && <BatchSellView onNavigate={handleNavigate} />}
+            {view === "sell" && <BatchSellView onNavigate={handleNavigate} startCapture={pendingFocus?.type === "batch_capture"} />}
             {view === "scan" && (
               <ScanView
                 onNavigate={handleNavigate}
@@ -288,9 +297,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ToastProvider>
-        <DataProvider>
-          <AppContent />
-        </DataProvider>
+        <Session />
       </ToastProvider>
     </ErrorBoundary>
   );

@@ -41,21 +41,25 @@ function normalizeLabelPurchase(value) {
   if (!purchase || typeof purchase !== "object" || Array.isArray(purchase)) {
     return uncertainPurchase("Provider returned no label confirmation — check its purchase history before retrying");
   }
-  const rawStatus = String(firstDefined(purchase.labelStatus, purchase.label_status, purchase.status, "")).toLowerCase();
-  if (rawStatus === "purchase_unknown") return uncertainPurchase(purchase.error);
-  if (rawStatus === "failed" || purchase.error) {
+  const rawStatus = String(firstDefined(purchase.labelStatus, purchase.label_status, purchase.status) ?? "").trim().toLowerCase();
+  const labelUrl = firstDefined(purchase.labelUrl, purchase.label_url);
+  const trackingNumber = firstDefined(purchase.trackingNumber, purchase.tracking_number);
+  if (rawStatus === "failed" && !labelUrl && !trackingNumber) {
     return { labelStatus: "failed", error: String(purchase.error || "Shipping label purchase failed") };
   }
-  const labelUrl = firstDefined(purchase.labelUrl, purchase.label_url);
+  // Once the purchase endpoint was contacted, pending is unsafe: it allows a
+  // new purchase without checking whether this one already incurred a charge.
+  if (rawStatus !== "purchased" || purchase.error) return uncertainPurchase(purchase.error);
   // Only use artifacts returned by the purchase call. Rate metadata, example
   // labels and URL templates are not evidence of a real transaction.
-  if (!labelUrl || typeof labelUrl !== "string") {
+  if (typeof labelUrl !== "string" || !labelUrl.trim()) {
     return uncertainPurchase("Provider returned no label artifact — check its purchase history before retrying");
   }
-  if (rawStatus && rawStatus !== "purchased") return { labelStatus: "pending" };
+  const cost = firstDefined(purchase.shippingCost, purchase.shipping_cost, purchase.cost);
   return {
     labelStatus: "purchased",
-    trackingNumber: firstDefined(purchase.trackingNumber, purchase.tracking_number) || null,
+    trackingNumber: trackingNumber || null,
+    cost: Number.isFinite(Number(cost)) && Number(cost) >= 0 ? Number(cost) : null,
     labelUrl,
   };
 }
@@ -74,7 +78,7 @@ function normalizeProviderRate(connection, metadata, rate, purchasedLabel, conte
   const purchased = purchase?.labelStatus === "purchased";
   return {
     carrier: firstDefined(rate.carrier, metadata.carrier, connection.provider),
-    service, serviceCode, cost, tracking: rate.tracking !== false,
+    service, serviceCode, cost: purchase?.cost ?? cost, tracking: rate.tracking !== false,
     trackingNumber: purchased ? purchase.trackingNumber : null,
     labelUrl: purchased ? purchase.labelUrl
       .replaceAll("{provider}", String(connection.provider).toLowerCase().replace(/\s+/g, "-"))
@@ -150,5 +154,5 @@ export async function purchaseConfiguredProviderService(connection, context) {
   } catch (error) {
     purchasedLabel = uncertainPurchase(error);
   }
-  return normalizeProviderRate(connection, candidate.metadata, candidate.rate, purchasedLabel, context) || candidate.service;
+  return normalizeProviderRate(connection, candidate.metadata, candidate.rate, purchasedLabel ?? null, context);
 }

@@ -172,7 +172,7 @@ export function registerMarketplaceRoutes(app) {
       if (error.code === "HANDOFF_LOCKED") {
         return res.status(409).json({ error: error.message });
       }
-      res.status(500).json({ error: error.message });
+      res.status(error.status || 500).json({ error: error.message });
     }
   });
 
@@ -184,7 +184,7 @@ export function registerMarketplaceRoutes(app) {
       }
       res.json(await endListingOnMarketplace(listingId, marketplace));
     } catch (error) {
-      res.status(500).json({ error: error.message });
+      res.status(error.status || 500).json({ error: error.message });
     }
   });
 

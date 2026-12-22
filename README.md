@@ -80,11 +80,24 @@ npm run mac:verify             # Sanity-check the built .app (Info.plist, asar, 
 
 The packaged app lives in `dist-electron/`. SQLite data and your `.env` are stored in `~/Library/Application Support/CardVault/` so they survive app updates. The first launch copies `.env.example` there as a starting point.
 
-Camera, microphone, photo library, and local-network permission strings are wired into `Info.plist` automatically; macOS will prompt the first time you scan a card. Continuity Camera with iPhone works out of the box.
+The Mac build declares camera access and Continuity Camera support. Allow camera access when prompted.
 
 The Python `cv-service` is **not** bundled — start it separately on `:8000` when you need centering analysis. The Mac app gracefully reports it as offline otherwise.
 
-### MacBook Air + iPhone 15 Pro
+### Windows desktop app
+
+On a Windows x64 PC with Node 22 or later, run `npm ci`, then `npm run win:dev` for development or `npm run win:build` for an NSIS installer in `dist-electron/`. The desktop app serves the UI and API on the computer’s loopback interface. Run the native build on the target platform.
+
+### Use an iPhone from the computer
+
+1. Mount the phone so the rear camera faces the card. On a Mac use [Continuity Camera](https://support.apple.com/en-us/102546). On Windows open [Camo Camera and Camo Studio](https://camo.com/support/how-to/use-iphone-as-webcam), pair over Wi-Fi or USB and select the phone in Camo Studio.
+2. In CardVault choose **Home → Scan a batch → Connect iPhone**. Allow camera access. The computer may briefly open its default camera to reveal the list of devices. Check the source name and preview, especially when using Camo. If several sources match, select the desired device and reconnect.
+3. Rotate or crop on the computer. These changes apply to the saved video frame. Reset framing to request a full still photo if the camera offers one. The driver determines which focus, exposure, zoom and lighting controls appear.
+4. Click the preview and press **Space** for the front, flip the card and press **Space** for the back. Wait for the saved count to advance. The next card starts with the front. Choose **Review** when finished or **Disconnect** to release the camera.
+
+Each computer stores its own unfinished batches. For a hardware check on each system, verify the actual source, readable card text, orientation, front/back pairing, a second card without reopening the camera, recovery after disconnection and the saved pair after reopening Batch.
+
+### Optional separate iPhone browser session
 
 - Run the app on the MacBook Air with `HOST=0.0.0.0` so Vite and Express are reachable over your local network.
 - Open `http://<your-macbook-lan-ip>:3000` on the iPhone when both devices are on the same Wi-Fi.
@@ -160,7 +173,7 @@ unverified, and batch draft creation never publishes to a marketplace.
 - **Watchlist** — Price target alerts with one-click refresh
 - **Trades** — Log trades, calculate net balance per partner
 - **Export** — CSV, eBay File Exchange bulk upload, printable insurance reports
-- **Backup** — Full JSON backup/restore of all app data
+- **Backup** — JSON backup of collections, profile and card photos. Keep a separate database backup for marketplace and shipping history.
 
 Collection value covers cards still owned. Estimated gain/loss compares only owned
 cards with both a price estimate and a recorded cost; the overview shows how many
@@ -181,7 +194,7 @@ Batch sessions now retain unfinished scans on the same device and save cards wit
 stable retry IDs. Choose the inspected condition explicitly; AI prices remain
 unverified estimates. New listings are drafts until a marketplace confirms them.
 
-Shipping preparation does not buy a label or mark an order shipped. After a real
+Preparing shipping can buy postage when a provider is connected. After a real
 label purchase (or using your own postage), use **Confirm dispatched** only after
 handing the package to the carrier. Check eBay/carrier history before retrying an
 uncertain publish or label purchase. See [the safety notes](docs/Selling-Workflow-Safety.md)
@@ -192,7 +205,7 @@ for setup, supported policies and the sandbox acceptance checklist.
 
 ### Reviewed batch publication
 
-Open **Sell → Check and publish saved drafts** to load eBay Canada business
+Open **Batch → Check and publish saved drafts** to load eBay Canada business
 policies, check up to 25 raw sports-card fixed-price drafts, review the exact
 definitions and explicitly approve publication. Checking uploads photos and
 validates but does not list anything. Results and unfinished approvals persist on
