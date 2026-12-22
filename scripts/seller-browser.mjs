@@ -356,12 +356,14 @@ test("batch photography continues during identification, matches the right pair 
     calls.push(data);
     const first = calls.length === 1;
     if (first) await hold;
-    await route.fulfill({ json: first ? rookie : { ...rookie, name: "Second card", confidence: "medium", variantStatus: "unclear", uncertainties: ["Check the foil."] } });
+    const headers = { "X-CardVault-Input-Tokens": "1400", "X-CardVault-Output-Tokens": "150" };
+    await route.fulfill({ headers, json: first ? rookie : { ...rookie, name: "Second card", confidence: "medium", variantStatus: "unclear", uncertainties: ["Check the foil."] } });
   });
   await home();
   page.on("request", (request) => {
     if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
   });
+  await page.evaluate(() => localStorage.setItem("cv8_openaiCostSettings", JSON.stringify({ warning: 0.0003 })));
   await button("Scan a batch").click();
   await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
   await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
@@ -383,6 +385,7 @@ test("batch photography continues during identification, matches the right pair 
       video.requestVideoFrameCallback(() => resolve()))));
     await pair(2);
     await progress.getByText(/Second card/).waitFor();
+    await page.getByText(/Estimated OpenAI spending since reset has reached/).waitFor();
     await button("Review 2 cards").click();
     await page.getByText(/Check the foil/).waitFor();
   } finally { finishFirst(); }
@@ -829,9 +832,15 @@ test("batch review keeps pricing optional, deduplicates research, and preserves 
     await row.getByLabel("Estimated postage (CAD)").fill("2");
     await row.getByLabel("Include in paid search preview").check();
   }
+  await page.locator(".token-usage summary").click();
+  await button("Use selected count (2)").click();
+  assert.equal(await page.getByLabel("Cards in batch", { exact: true }).inputValue(), "2");
+  await page.getByLabel("Warn at (CAD)").fill("0.01");
+  await page.locator(".token-usage summary").click();
   await page.getByText(/Price research · 1 eligible/).click();
   await button("Preview paid searches (1)").click();
-  await page.getByText(/US\$0.01 in search fees plus tokens/).waitFor();
+  await page.getByText(/US\$0.01 in search fees plus tokens · Estimated total US\$0.010525/).waitFor();
+  await page.locator(".stack-approval .cost-warning").waitFor();
   await button("Cancel").click();
   assert.deepEqual(searches, []);
   await button("Preview paid searches (1)").click();
@@ -844,6 +853,7 @@ test("batch review keeps pricing optional, deduplicates research, and preserves 
   await page.locator(".token-usage summary").click();
   await page.getByText(/Photo IDs · 1,600 tokens/).waitFor();
   await page.getByText(/Research · 1,600 tokens/).waitFor();
+  await page.getByText(/Estimated OpenAI spending since reset has reached/).waitFor();
   for (let i = 0; i < 2; i++) {
     const row = rows.nth(i);
     await row.getByLabel("Selling price (CAD)").fill("15");
@@ -862,4 +872,62 @@ test("batch review keeps pricing optional, deduplicates research, and preserves 
   assert.equal(await rows.count(), 2);
   assert.equal(searches.length, 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test("batch costs stay local, scale with the plan and keep settings separate from recorded usage", async (t) => {
+  const { page, home, tab, button } = await open(t);
+  const paid = [];
+  await page.route("**/api/ai/{identify,research}", (route) => {
+    paid.push(route.request().url());
+    return route.abort();
+  });
+  await home();
+  await page.evaluate(() => localStorage.setItem("cv8_openaiTokenUsage", JSON.stringify({
+    identify: { input: 1500, output: 100, requests: 1 },
+    research: { input: 1000, output: 200, requests: 1 },
+  })));
+  await tab("Batch").click();
+  const summary = page.locator(".token-usage summary");
+  const calc = page.getByRole("region", { name: "Batch cost calculator" });
+  const recorded = page.getByRole("region", { name: "Recorded usage" });
+  const field = (name) => calc.getByLabel(name, { exact: true });
+  const amount = calc.locator(".cost-total strong");
+  await summary.click();
+  assert.match(await recorded.innerText(), /US\$0.0104 · C\$0.01456/);
+  assert.match(await recorded.innerText(), /0 reported \+ 1 assumed/);
+  assert.deepEqual(await calc.locator("tbody tr td:last-child").allTextContents(), ["0.000378", "0.0378", "0.378", "3.78"]);
+  await field("Cards in batch").fill("250");
+  await field("Local matches (%)").fill("100");
+  assert.equal(await amount.innerText(), "C$0.00");
+  await field("Paid searches per 100").fill("4");
+  assert.equal(await amount.innerText(), "C$0.1474");
+  await field("Warn at (CAD)").fill("0.16");
+  await calc.getByRole("status").filter({ hasText: /total since reset/ }).waitFor();
+  await field("Local matches (%)").fill("101");
+  await calc.getByRole("alert").waitFor();
+  assert.equal(await amount.count(), 0);
+  await calc.getByLabel(/Local matches/).fill("80");
+  await button("Edit token estimates & rates").click();
+  await field("CAD per USD").fill("1.5");
+  await field("Searches / 1,000").fill("20");
+  assert.equal(await amount.innerText(), "C$0.3281");
+  await calc.getByRole("checkbox", { name: /Use recorded averages/ }).check();
+  assert.equal(await field("Image tokens per pair").isDisabled(), true);
+  assert.equal(await amount.innerText(), "C$0.318");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await field("Warn at (CAD)").fill("0.03");
+  await summary.click();
+  await page.getByText(/Estimated OpenAI spending since reset has reached/).waitFor();
+  await home();
+  await tab("Scan").click();
+  await summary.click();
+  assert.equal(await amount.innerText(), "C$0.318");
+  await button("Reset token counts").click();
+  assert.match(await summary.innerText(), /0 tokens recorded/);
+  assert.equal(await field("Cards in batch").inputValue(), "250");
+  assert.equal(await amount.innerText(), "C$0.3281");
+  await button("Edit token estimates & rates").click();
+  await button("Restore calculator defaults").click();
+  assert.equal(await amount.innerText(), "C$0.378");
+  assert.deepEqual(paid, []);
 });

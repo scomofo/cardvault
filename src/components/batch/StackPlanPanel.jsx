@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { heldGroups, groupCsv, researchTerms } from "../../lib/stackPlan";
 import { approvalKey } from "../../lib/priceChecks";
+import { PaidSearchEstimate } from "../TokenUsage";
 import BatchPhoto from "./BatchPhoto";
 
 const labels = { quantity: "Quantity listing", player: "Player lot", team: "Team lot", bulk: "Bulk" };
@@ -74,12 +75,13 @@ function PriceChecks({ actions, disabled }) {
   return <details className="stack-section">
     <summary>Price research · {totalSearches} eligible {totalSearches === 1 ? "search" : "searches"} · {results} cards checked</summary>
     <p className="batch-help">Past sales appear on matching cards for free. Select a card and confirm the exact version and condition first. Unpriced special editions and high-value cards qualify when you have no matching sale. In each card’s details, include or exclude it from the preview.</p>
-    <p className="batch-help">OpenAI receives card details as text. Each approved request allows one web search. The search fee is about US$0.01 each, plus variable token charges. <a href="https://developers.openai.com/api/docs/pricing" target="_blank" rel="noreferrer">Check current rates</a></p>
+    <p className="batch-help">OpenAI receives card details as text. Each approved request allows one web search. Preview the estimated cost before approving. <a href="https://developers.openai.com/api/docs/pricing" target="_blank" rel="noreferrer">Check current rates</a></p>
     {!actions.auto.openaiAvailable && <p className="batch-help">Connect an OpenAI key in Settings for optional paid searches.</p>}
     {checkingPrice ? <div className="batch-toolbar"><span role="status">Searching {checkingPrice.number} of {checkingPrice.total}</span>
       <button className="btn btn-outline" onClick={actions.stopResearch}>Stop searches</button></div> :
       approved === key && searches.length ? <div className="stack-approval">
-        <strong>{searches.length} of {totalSearches} selected searches · up to US${(searches.length * 0.01).toFixed(2)} in search fees plus tokens</strong>
+        <strong>{searches.length} of {totalSearches} selected searches</strong>
+        <PaidSearchEstimate count={searches.length} />
         <ol>{searches.map(({ key, card, ids }) => <li key={key}>{researchTerms(card)}{ids.length > 1 ? " · " + ids.length + " copies" : ""}</li>)}</ol>
         <p className="batch-help">Includes selected cards in other filters. Matching copies share a search. Results never set your asking price. No automatic retries.</p>
         <div className="batch-toolbar">

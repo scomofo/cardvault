@@ -17,7 +17,7 @@ const citation = { type: "url_citation", ...source };
 const usage = { input_tokens: 321, output_tokens: 65 };
 const answer = (text, annotations = []) => ({
   status: "completed", usage, output: [
-    { type: "web_search_call", status: "completed" },
+    { type: "web_search_call", status: "completed", action: { type: "search", queries: ["first", "second"] } },
     { type: "message", content: [{ type: "output_text", text, annotations }] },
   ],
 });
@@ -117,6 +117,18 @@ test("a fabricated no-hit without a completed search cannot poison the cache", a
   assert.equal((await researchCard({ card }, key)).status, 502);
 });
 
+test("research counts searches once per action and leaves unknown calls unmeasured", async (t) => {
+  let reply;
+  mockSearch(t, () => Response.json(reply));
+  for (const [type, expected] of [["search", 1], ["open_page", 0], ["find_in_page", 0], [undefined, undefined]]) {
+    reply = answer("No comparable sales");
+    reply.output[0].action = type && { type, queries: ["first", "second"] };
+    const counts = [];
+    await researchCard({ card }, key, undefined, (_, searches) => counts.push(searches));
+    assert.deepEqual(counts, [expected]);
+  }
+});
+
 test("the authenticated route shares AI limits, reports no-match usage and redacts provider failures", async (t) => {
   const temp = await mkdtemp(join(tmpdir(), "cardvault-research-"));
   const env = { CARDVAULT_DB_PATH: join(temp, "test.db"), ANTHROPIC_API_KEY: "", OPENAI_API_KEY: key, PROXY_TOKEN: "" };
@@ -149,16 +161,25 @@ test("the authenticated route shares AI limits, reports no-match usage and redac
   assert.equal(empty.status, 200);
   assert.equal(empty.headers.get("X-CardVault-Input-Tokens"), "321");
   assert.equal(empty.headers.get("X-CardVault-Output-Tokens"), "65");
+  assert.equal(empty.headers.get("X-CardVault-Web-Searches"), "1");
+  assert.match(empty.headers.get("Access-Control-Expose-Headers"), /X-CardVault-Web-Searches/);
+  const invalidCache = { ...usage, input_tokens_details: { cached_tokens: 300, cache_write_tokens: 22 } };
   const errors = [
     [429, () => new Response(key, { status: 429 })],
     [502, () => new Response(key)],
-    [502, () => Response.json({ ...answer(sale, [citation]), status: "incomplete" })],
+    [502, () => Response.json({ ...answer(sale, [citation]), status: "incomplete" }), "1"],
+    [502, () => Response.json({ status: "incomplete", usage: invalidCache, output: [] }), "0"],
+    [502, () => Response.json({ status: "incomplete", usage })],
     [502, () => { throw new Error(key); }],
   ];
-  for (const [code, mock] of errors) {
+  for (const [code, mock, searches = null] of errors) {
     reply = mock;
     const failure = await post("ai/research", { card });
     assert.equal(failure.status, code);
+    assert.equal(failure.headers.get("X-CardVault-Web-Searches"), searches);
+    assert.equal(failure.headers.get("X-CardVault-Cached-Tokens"), null);
+    assert.equal(failure.headers.get("X-CardVault-Cache-Write-Tokens"), null);
+    if (searches !== null) assert.equal(failure.headers.get("X-CardVault-Input-Tokens"), "321");
     assert.doesNotMatch(await failure.text(), /sk-proj|CAD 35/);
   }
   for (let i = 1 + errors.length; i < 20; i++) assert.equal((await post("ai/identify", {})).status, 400);

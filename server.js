@@ -163,13 +163,23 @@ app.post("/api/ai/key", requireSession, requireProtectedConfigWrite, (req, res) 
   }
 });
 
-// Expose only the two counts provided by OpenAI, including a billed no-match.
-function setUsageHeaders(res, usage) {
-  if (res.headersSent || !usage || ![usage.input_tokens, usage.output_tokens].every(
-    (count) => Number.isSafeInteger(count) && count >= 0)) return;
-  res.append("Access-Control-Expose-Headers", "X-CardVault-Input-Tokens, X-CardVault-Output-Tokens");
-  res.set("X-CardVault-Input-Tokens", String(usage.input_tokens));
-  res.set("X-CardVault-Output-Tokens", String(usage.output_tokens));
+// Expose only numeric usage, including on a no-match or incomplete reply.
+function setUsageHeaders(res, usage, searches) {
+  const valid = (count) => Number.isSafeInteger(count) && count >= 0;
+  if (res.headersSent || !usage || !valid(usage.input_tokens) || !valid(usage.output_tokens)) return;
+  const headers = {
+    "X-CardVault-Input-Tokens": String(usage.input_tokens),
+    "X-CardVault-Output-Tokens": String(usage.output_tokens),
+  };
+  const cached = usage.input_tokens_details?.cached_tokens;
+  const writes = usage.input_tokens_details?.cache_write_tokens;
+  if ((valid(cached) ? cached : 0) + (valid(writes) ? writes : 0) <= usage.input_tokens) {
+    if (valid(cached)) headers["X-CardVault-Cached-Tokens"] = String(cached);
+    if (valid(writes)) headers["X-CardVault-Cache-Write-Tokens"] = String(writes);
+  }
+  if (valid(searches)) headers["X-CardVault-Web-Searches"] = String(searches);
+  res.append("Access-Control-Expose-Headers", Object.keys(headers).join(", "));
+  res.set(headers);
 }
 
 async function aiResponse(res, operation) {
@@ -200,7 +210,7 @@ app.post("/api/ai/identify", requireSession, aiLimiter, (req, res) =>
 
 app.post("/api/ai/research", requireSession, aiLimiter, (req, res) =>
   aiResponse(res, async (signal) => {
-    const { status, body } = await researchCard(req.body, keys.openai, signal, (usage) => setUsageHeaders(res, usage));
+    const { status, body } = await researchCard(req.body, keys.openai, signal, (usage, searches) => setUsageHeaders(res, usage, searches));
     res.status(status).json(body);
   }));
 
