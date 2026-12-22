@@ -1,3 +1,5 @@
+import { captureFramedVideo } from "./cameraFraming.js";
+
 export function cameraConstraints(deviceId = "") {
   return {
     audio: false,
@@ -79,11 +81,12 @@ async function withTimeout(operation, timeoutMs) {
 }
 
 export async function captureCameraImage({
-  video, canvas, track, ImageCaptureClass = globalThis.ImageCapture,
+  video, canvas, track, framing, ImageCaptureClass = globalThis.ImageCapture,
   blobToDataURL = readCameraFile, timeoutMs = 5000,
 }) {
   const ready = () => track?.readyState === "live" && !track.muted && video?.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
   if (!ready()) throw new Error("Camera is not ready. Wait for the live preview or reconnect it.");
+  if (framing?.turns || framing?.zoom > 1) return captureFramedVideo(video, canvas, framing);
   let notice = "Still photos are not available here; captured a video frame.";
   if (ImageCaptureClass) {
     try {
@@ -104,7 +107,9 @@ export async function captureCameraImage({
         }
       }, timeoutMs);
       if (!blob?.size) throw new Error("Empty photo");
-      return { dataUrl: await blobToDataURL(blob), method: "photo", notice: "Still photo captured." };
+      const dataUrl = await blobToDataURL(blob);
+      if (!ready()) throw new Error("Camera disconnected during capture.");
+      return { dataUrl, method: "photo", notice: "Still photo captured." };
     } catch { notice = "Still photo unavailable on this camera; captured a video frame."; }
   }
   if (!ready()) throw new Error("Camera is not ready. Wait for the live preview or reconnect it.");

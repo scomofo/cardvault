@@ -1,0 +1,50 @@
+.camera-connect {
+  border: 1px solid var(--acc-brd);
+  border-radius: var(--radius);
+  padding: 12px;
+  margin: 6px auto 12px;
+  background: var(--acc-bg);
+}
+.camera-connect p, .camera-controls p {
+  font-size: .82rem;
+  margin: 6px 0 0;
+  color: var(--tx2);
+}
+.camera-preview {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius);
+  margin: 0 auto;
+  width: 100%;
+  background: #000;
+}
+.camera-preview video {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  max-height: none;
+}
+.camera-controls {
+  font-size: .85rem;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--brd);
+}
+.camera-framing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.camera-adjustments {
+  display: grid;
+  gap: 12px;
+  text-align: left;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+}
+.camera-controls summary { cursor: pointer; padding: 10px 0; }
+.camera-controls label { display: grid; gap: 3px; }
+.camera-controls input[type="range"] { width: 100%; min-width: 0; accent-color: var(--acc); }
+.camera-controls input[type="checkbox"] { justify-self: start; }

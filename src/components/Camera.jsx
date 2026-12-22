@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { IconCamera, IconUpload, IconRefresh, IconX } from "./Icons";
 import { useCameraCapture } from "../hooks/useCameraCapture";
 import { shouldCaptureKey } from "../lib/cameraCapture";
+import { frameGeometry } from "../lib/cameraFraming";
+import CameraControls from "./scan/CameraControls";
+import "../styles/camera.css";
 import { checkImageQuality } from "../lib/storage";
 
 export default function Camera({ side, image, onCapture, onRetake, compact, continuous = false, disabled = false, onBusyChange }) {
@@ -14,7 +17,11 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
   const camera = useCameraCapture({ onCapture: captureWithCheck, continuous, disabled });
   const panelRef = useRef(null);
   const blocked = camera.busy || camera.starting || disabled;
-  const mH = compact ? 150 : 360;
+  const [videoSize, setVideoSize] = useState({ width: 16, height: 9 });
+  const frame = frameGeometry(videoSize.width, videoSize.height, camera.framing);
+  const ratio = frame.width / frame.height;
+  const windows = (window.cardvault?.platform || navigator.platform || "").toLowerCase().startsWith("win");
+  const desktop = !!window.cardvault || !/iPhone|iPad|Android/i.test(navigator.userAgent);
   const qualityImage = image || capturedImage;
 
   useEffect(() => {
@@ -32,8 +39,8 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
   useEffect(() => {
     if (camera.live && !disabled) panelRef.current?.focus();
   }, [side, camera.live, disabled]);
-  const start = async (deviceId) => {
-    if (await camera.start(deviceId)) panelRef.current?.focus();
+  const start = async (deviceId, phoneOnly = false) => {
+    if (await camera.start(deviceId, phoneOnly)) panelRef.current?.focus();
   };
 
   if (image) {
@@ -62,6 +69,17 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
       style={{ flex: "1 1 140px", minWidth: 120, textAlign: "center", padding: 10, borderRadius: "var(--radius-lg)", border: "2px solid var(--brd)", background: "var(--s1)" }}
     >
       <div className="fw-700 mb-8" aria-live="polite">{disabled ? "Capture paused" : "Capture " + side.toUpperCase()}</div>
+      {desktop && !camera.live && (
+        <div className="camera-connect">
+          <button className="btn btn-primary" disabled={!camera.supported || blocked} onClick={() => start(camera.deviceId, true)}>
+            <IconCamera size={16} /> {camera.starting ? "Connecting…" : "Connect iPhone"}
+          </button>
+          <p>{windows
+            ? "Choose your iPhone in Camo Studio on this PC, then connect here."
+            : "On Mac, mount and lock your iPhone for Continuity Camera. On Windows, select your iPhone in Camo Studio."}</p>
+          <p>Allow camera access to find devices. Check that the preview shows your card.</p>
+        </div>
+      )}
       <div className="flex gap-8 mb-8 items-center flex-wrap">
         <label className="text-xs" style={{ flex: 1, minWidth: 150 }}>
           Camera
@@ -78,14 +96,26 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
         <button className="btn btn-ghost btn-sm" disabled={blocked} onClick={camera.refreshDevices}>Refresh cameras</button>
       </div>
       {/* Keep the video mounted while requesting permission and between front/back shots. */}
-      <video ref={camera.videoRef} onClick={() => panelRef.current?.focus()}
-        style={{ display: camera.live ? "block" : "none", width: "100%", maxHeight: mH, borderRadius: "var(--radius)", objectFit: "contain", background: "#000" }}
-        playsInline muted autoPlay
-      />
+      <div className="camera-preview" style={{
+        display: camera.live ? "block" : "none",
+        aspectRatio: ratio, maxWidth: (compact ? 150 : 390) * ratio,
+      }}>
+        <video ref={camera.videoRef} onClick={() => panelRef.current?.focus()}
+          onResize={({ currentTarget: video }) => {
+            if (video.videoWidth && video.videoHeight) setVideoSize({ width: video.videoWidth, height: video.videoHeight });
+          }}
+          style={{
+            width: `${100 * videoSize.width / frame.width}%`,
+            height: `${100 * videoSize.height / frame.height}%`,
+            transform: `translate(-50%, -50%) rotate(${frame.degrees}deg)`,
+          }}
+          playsInline muted autoPlay
+        />
+      </div>
       <canvas ref={camera.canvasRef} style={{ display: "none" }} />
       {camera.live && (
         <>
-          <div className="text-xxs text-dim mt-6">
+          <div className="text-xs mt-6" role="status">
             {camera.settings.label || "Connected camera"}
             {camera.settings.width && camera.settings.height ? " · Preview " + camera.settings.width + " × " + camera.settings.height : ""}
           </div>
@@ -93,21 +123,22 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
             {[["focusMode", "Focus"], ["exposureMode", "Exposure"], ["whiteBalanceMode", "White balance"]].map(([key, label]) => label + ": " + (camera.settings[key] || "camera managed")).join(" · ")}
             {camera.settings.torch === false ? " · Torch off" : ""}
           </div>
-          <div className="flex gap-8 justify-center mt-8">
+          <div className="flex gap-8 justify-center mt-8 flex-wrap">
             <button className="btn btn-primary" disabled={blocked || !camera.ready} aria-keyshortcuts="Space"
               onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }}
               onClick={() => { camera.snap(); panelRef.current?.focus(); }}>
               <IconCamera size={16} /> {camera.busy ? "Capturing…" : "Capture " + side + " · Space"}
             </button>
-            <button className="btn btn-ghost btn-sm" onClick={camera.stop} disabled={camera.busy} aria-label="Stop camera"><IconX size={14} /></button>
+            <button className="btn btn-ghost btn-sm" onClick={camera.stop} disabled={camera.busy} aria-label="Stop camera"><IconX size={14} /> Disconnect</button>
           </div>
           {!camera.ready && <p className="text-xs mt-6">Waiting for live video. Check that the iPhone camera is connected and not paused.</p>}
-          <p className="text-xxs text-dim mt-6">Click the preview, then press Space for each photo. Shortcuts pause while using other controls.</p>
+          <p className="text-xs text-dim mt-6">Click the preview, then press Space for each photo.</p>
+          <CameraControls camera={camera} blocked={blocked} />
         </>
       )}
       {!camera.live && (
-        <button className="btn btn-primary btn-sm" disabled={blocked || !camera.supported} onClick={() => start(camera.deviceId)}>
-          <IconCamera size={14} /> {camera.starting ? "Opening camera…" : "Open Camera"}
+        <button className={desktop ? "btn btn-outline btn-sm" : "btn btn-primary btn-sm"} disabled={blocked || !camera.supported} onClick={() => start(camera.deviceId)}>
+          <IconCamera size={14} /> {camera.starting ? "Opening camera…" : desktop ? "Open selected camera" : "Open Camera"}
         </button>
       )}
       {!camera.supported && <p className="text-xs text-dim mt-6">Live camera needs HTTPS or localhost. Upload can use the iPhone camera instead.</p>}
@@ -121,7 +152,7 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
       </label>
       {camera.notice && <p className="text-xs text-dim mt-6" role="status">{camera.notice}</p>}
       {qualityWarning && <p className="text-xs mt-6" role="status" style={{ color: "var(--orange)" }}>Last photo: {qualityWarning}</p>}
-      {camera.error && <p className="text-xs text-red mt-6" role="alert">{camera.error}</p>}
+      {camera.error && <p role="alert" className="text-xs text-red mt-6">{camera.error}</p>}
     </div>
   );
 }

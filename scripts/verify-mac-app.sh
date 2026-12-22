@@ -79,6 +79,10 @@ main() {
   check_plist_key "$plist" "CFBundleName"
   check_plist_key "$plist" "CFBundleIdentifier"
   check_plist_key "$plist" "NSCameraUsageDescription"
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUseContinuityCameraDeviceType' "$plist")" != "true" ]]; then
+    red "Continuity Camera is not enabled in Info.plist"
+    exit 1
+  fi
   check_plist_key "$plist" "NSLocalNetworkUsageDescription"
   check_plist_key "$plist" "CFBundleURLTypes:0:CFBundleURLSchemes:0"
 

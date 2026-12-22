@@ -17,9 +17,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",
+    "test:browser": "node --test scripts/seller-browser.mjs",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-exclude='tests/**'",
     "lint": "eslint -c config/eslint.config.js \"src/**/*.{js,jsx}\" \"tests/**/*.js\" server.js vite.config.js",
-    "mac:dev": "npm rebuild better-sqlite3 && concurrently -k -n vite,api,electron -c cyan,magenta,green \"npm:dev\" \"npm:server\" \"wait-on http://127.0.0.1:3000 http://127.0.0.1:3001/api/ai/status && CARDVAULT_DEV_URL=http://127.0.0.1:3000 electron .\"",
+    "desktop:dev": "npm rebuild better-sqlite3 && node src/electron/dev.js",
+    "win:dev": "npm run desktop:dev",
+    "win:build": "vite build && electron-builder --win --x64",
+    "mac:dev": "npm run desktop:dev",
     "mac:build": "vite build && electron-builder --mac --universal",
     "mac:build:arm64": "vite build && electron-builder --mac --arm64",
     "mac:verify": "bash ./scripts/verify-mac-app.sh"
@@ -43,6 +47,7 @@
     "eslint": "^10.4.1",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.6.0",
+    "playwright-core": "^1.62.1",
     "vite": "^6.0.0",
     "wait-on": "^8.0.0"
   },
@@ -55,6 +60,7 @@
     ],
     "files": [
       "src/electron/**",
+      "!src/electron/dev.js",
       "src/server/**",
       "src/lib/ebayPurchaseImport.js",
       "src/lib/delimited.js",
@@ -68,6 +74,13 @@
       "buildResources": "build",
       "output": "dist-electron"
     },
+    "win": {
+      "target": ["nsis"],
+      "icon": "build/icon.ico",
+      "extraResources": [
+        { "from": "build/icon.ico", "to": "icon.ico" }
+      ]
+    },
     "mac": {
       "category": "public.app-category.productivity",
       "target": [
@@ -79,6 +92,7 @@
       "identity": null,
       "extendInfo": {
         "NSCameraUsageDescription": "CardVault uses the camera to scan trading cards for AI identification and grading.",
+        "NSCameraUseContinuityCameraDeviceType": true,
         "NSMicrophoneUsageDescription": "CardVault does not use the microphone, but macOS requires this entry when camera access is requested.",
         "NSPhotoLibraryUsageDescription": "CardVault accesses photos when you import card images from your library.",
         "NSLocalNetworkUsageDescription": "CardVault uses your local network so an iPhone on the same Wi-Fi can connect to your card studio.",

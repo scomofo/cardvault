@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { applyCameraDefaults, captureCameraImage, createCaptureGate, openCameraStream, readCameraFile } from "../lib/cameraCapture";
 
+import { openPhoneCamera } from "../lib/phoneCamera";
+import { readCameraControls, setCameraControl } from "../lib/cameraControls";
+
+const initialFrame = { zoom: 1, turns: 0 };
 const CAMERA_KEY = "cv8_capture_camera";
 function rememberedCamera() {
   try { return localStorage.getItem(CAMERA_KEY) || ""; } catch { return ""; }
@@ -21,6 +25,8 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [settings, setSettings] = useState({});
+  const [controls, setControls] = useState([]);
+  const [framing, setFraming] = useState(initialFrame);
   const supported = typeof window !== "undefined" && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
   const refreshDevices = useCallback(async () => {
@@ -40,7 +46,7 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
     setStarting(false);
   }, []);
 
-  const start = useCallback(async (selected = deviceId) => {
+  const start = useCallback(async (selected = deviceId, phoneOnly = false) => {
     if (!supported) {
       setError("Live camera needs HTTPS or localhost on this device. Use Upload instead.");
       return;
@@ -53,14 +59,19 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
     setSettings({});
     let stream;
     try {
-      const result = await openCameraStream(navigator.mediaDevices, selected);
+      const result = phoneOnly
+        ? await openPhoneCamera(navigator.mediaDevices, selected)
+        : await openCameraStream(navigator.mediaDevices, selected);
       stream = result.stream;
       if (request !== generation.current || !videoRef.current) { stream.getTracks().forEach((t) => t.stop()); return; }
       streamRef.current = stream;
       const track = stream.getVideoTracks()[0];
       const defaults = await applyCameraDefaults(track);
       if (request !== generation.current) return;
-      const actualId = defaults.settings.deviceId || selected;
+      if (track.readyState === "ended") throw new Error("Camera disconnected while starting.");
+      const actualId = defaults.settings.deviceId || result.devices?.find((device) => device.label === track.label)?.deviceId || selected;
+      if (deviceId !== actualId) setFraming(initialFrame);
+      setControls(readCameraControls(track));
       setDeviceId(actualId);
       try { localStorage.setItem(CAMERA_KEY, actualId); } catch { /* Storage may be disabled. */ }
       setSettings({ ...defaults.settings, label: track.label });
@@ -85,9 +96,30 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
       stream?.getTracks().forEach((track) => track.stop());
       if (request !== generation.current) return;
       stop();
+      if (failure.devices) setDevices(failure.devices);
+      if (phoneOnly) { setError(failure.message); return; }
       setError(failure.name === "NotAllowedError" ? "Camera access denied. Allow camera access in your browser and system settings, then retry." : "Camera unavailable. Check the USB connection and close other apps using this camera, then retry.");
     } finally { if (request === generation.current) setStarting(false); }
   }, [deviceId, refreshDevices, stop, supported]);
+
+  const adjust = useCallback((key, value) => {
+    if (!ready || starting || disabled) return;
+    return gate.current.run(async () => {
+      const track = streamRef.current?.getVideoTracks()[0];
+      const request = generation.current;
+      setBusy(true);
+      setError("");
+      try {
+        const settings = await setCameraControl(track, key, value);
+        if (request === generation.current) setSettings({ ...settings, label: track.label });
+      } catch (failure) {
+        if (request === generation.current) setError(failure.message);
+      } finally {
+        if (request === generation.current) setControls(readCameraControls(track));
+        setBusy(false);
+      }
+    });
+  }, [ready, starting, disabled]);
 
   const snap = useCallback(() => {
     if (!ready || disabled || starting) return;
@@ -96,7 +128,7 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
       setBusy(true);
       setError("");
       try {
-        const result = await captureCameraImage({ video: videoRef.current, canvas: canvasRef.current, track: streamRef.current?.getVideoTracks()[0] });
+        const result = await captureCameraImage({ framing, video: videoRef.current, canvas: canvasRef.current, track: streamRef.current?.getVideoTracks()[0] });
         if (request !== generation.current) return;
         setNotice(result.notice);
         await onCapture(result.dataUrl);
@@ -104,7 +136,7 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
       } catch (failure) { if (request === generation.current) setError(failure.message || "Photo capture failed. Try again."); }
       finally { setBusy(false); }
     });
-  }, [continuous, disabled, onCapture, ready, starting, stop]);
+  }, [continuous, disabled, framing, onCapture, ready, starting, stop]);
 
   const upload = useCallback((file) => {
     if (!file || disabled || starting) return;
@@ -128,5 +160,5 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
     return () => { navigator.mediaDevices?.removeEventListener?.("devicechange", refreshDevices); stop(); };
   }, [refreshDevices, stop]);
 
-  return { videoRef, canvasRef, deviceId, setDeviceId, devices, live, ready, starting, busy, error, notice, settings, supported, refreshDevices, start, stop, snap, upload };
+  return { videoRef, canvasRef, deviceId, setDeviceId, devices, live, ready, starting, busy, error, notice, settings, supported, refreshDevices, start, stop, snap, upload, controls, adjust, framing, setFraming };
 }
