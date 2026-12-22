@@ -33,9 +33,13 @@ export function createScanIdentifier(identify, report) {
   }
 
   function configure(selected, active) {
-    if (provider !== selected || !active) {
-      if (provider !== selected) reset();
-      else cancel();
+    if (provider !== selected) {
+      reset();
+      report(null);
+    } else if (!active && request) {
+      // Cancel in-flight work but keep completed suggestions available when
+      // the seller moves to Identify or returns to the camera for this pair.
+      cancel();
       report(null);
     }
     provider = selected;

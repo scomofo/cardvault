@@ -11,7 +11,7 @@ import {
   Spinner,
 } from "../Icons";
 
-function ScanSuggestion({ result, onApply, onDismiss }) {
+export function ScanSuggestion({ result, onApply, onDismiss }) {
   if (!result) return null;
   if (result.loading) {
     return <p className="flex items-center gap-8 text-xs mb-12" role="status"><Spinner size={14} /> Identifying both photos…</p>;

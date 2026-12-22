@@ -530,7 +530,14 @@ test("Scan sends only an opted-in pair, reuses it on retake and preserves correc
   assert.deepEqual(calls, [{ provider: "openai", front, back }]);
   assert.equal(await button("ID Only").isDisabled(), true);
   assert.equal(await button("Visual Search").isDisabled(), true);
+  await button("Skip").click();
+  await page.getByText("Identify & Price", { exact: true }).waitFor();
+  await suggestion.getByText("Test Rookie").waitFor();
+  await button("Step 1: Capture").click();
+  await suggestion.getByText("Test Rookie").waitFor();
+  await button("Skip").click();
   await button("Use suggestion").click();
+  assert.equal(calls.length, 1);
   await page.getByText("Card Details", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("Card #").inputValue(), "007");
   assert.equal(await page.getByLabel("Manufacturer").inputValue(), "Example");

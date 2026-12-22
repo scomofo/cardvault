@@ -51,8 +51,12 @@ test("Scan waits for slower processing and submits each pair once", async () => 
   await pending;
   assert.deepEqual(reports.at(-1), { suggestion });
   scan.configure("openai", false);
+  assert.deepEqual(reports.at(-1), { suggestion });
   scan.configure("openai", true);
+  assert.deepEqual(reports.at(-1), { suggestion });
   assert.equal(calls.length, 1);
+  scan.configure("anthropic", true);
+  assert.equal(reports.at(-1), null);
 });
 
 test("a retake invalidates old processing and rejects a late AI response", async () => {

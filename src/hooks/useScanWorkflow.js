@@ -75,10 +75,8 @@ export function useScanWorkflow() {
   const referenceCards = useRef(catalog);
   referenceCards.current = catalog;
   const [identifier] = useState(() => createScanIdentifier(
-    (front, back, options) => identifyFromPhotos(front, back, options, referenceCards.current), (result) => {
-    setAutoResult(result);
-    if (result?.suggestion) setIdentified(true);
-  }));
+    (front, back, options) => identifyFromPhotos(front, back, options, referenceCards.current), setAutoResult,
+  ));
   const editedFields = useRef(new Set());
   const manualRequest = useRef(null);
   const [frontImg, setFrontImg] = useState(null);
@@ -254,6 +252,7 @@ export function useScanWorkflow() {
   function applySuggestion() {
     if (!enabled || !autoResult?.suggestion) return;
     applyIdentity(autoResult.suggestion, false);
+    setAutoResult(null);
     setStep(2);
   }
 

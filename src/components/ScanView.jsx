@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import ScanCaptureStep from "./scan/ScanCaptureStep";
+import ScanCaptureStep, { ScanSuggestion } from "./scan/ScanCaptureStep";
 import ScanDetailsStep from "./scan/ScanDetailsStep";
 import ScanIdentifyStep from "./scan/ScanIdentifyStep";
 import ScanListingStep from "./scan/ScanListingStep";
@@ -182,10 +182,13 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
         />
       )}
 
+      {step === 1 && state.autoResult?.suggestion && (
+        <ScanSuggestion result={state.autoResult} onApply={actions.applySuggestion} onDismiss={actions.dismissSuggestion} />
+      )}
       {step === 1 && (
         <ScanIdentifyStep
           canPrice={state.anthropicAvailable}
-          canIdentify={state.available && !state.identified}
+          canIdentify={state.available && !state.identified && !state.autoResult?.suggestion}
           backImg={backImg}
           cvResult={cvResult}
           frontImg={frontImg}
