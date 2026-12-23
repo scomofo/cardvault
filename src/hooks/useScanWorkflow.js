@@ -72,6 +72,7 @@ export function useScanWorkflow() {
   const [step, setStep] = useState(0);
   const { enabled, provider, available, anthropicAvailable } = useAutoIdentify();
   const autoProvider = enabled ? provider : null;
+  const [referenceMatch, setReferenceMatch] = useState(null);
   const [autoResult, setAutoResult] = useState(null);
   const [identified, setIdentified] = useState(false);
   const pairLock = useRef(null);
@@ -177,6 +178,7 @@ export function useScanWorkflow() {
     setCard((previous) => applyScanIdentity(previous, {}, edits));
     setResults([]); setPriceHistory([]); setPriceEst({ low: "", mid: "", high: "" });
     setVisualSearchResult(null);
+    setReferenceMatch(null);
     setIdentified(false);
     setRecognizing(false);
     setVisualSearching(false);
@@ -249,6 +251,8 @@ export function useScanWorkflow() {
     const next = applyScanIdentity(card, response, edits, fillOnly);
     setCard((previous) => applyScanIdentity(previous, response, edits, fillOnly));
     setSearchQ([next.name, next.set, next.number && `#${next.number}`].filter(Boolean).join(" "));
+    // Keep checklist context out of inventory, pricing and listing payloads.
+    setReferenceMatch(response.local && response.referenceDetails?.length ? response : null);
     setMatchConfidence(response.confidence || null);
     setIdentified(true);
   }
@@ -415,6 +419,7 @@ export function useScanWorkflow() {
     manualRequest.current = null;
     setIdentified(false); setRecognizing(false); setSearching(false);
     setAutoResult(null);
+    setReferenceMatch(null);
     editedFields.current.clear();
     frontCaptureRef.current += 1;
     backCaptureRef.current += 1;
@@ -508,7 +513,7 @@ export function useScanWorkflow() {
       gradingData, listing, priceEst, priceHistory, publishing, publishTarget,
       recognizing, results, saving, searchQ, searching, showCvOverlay,
       showGrading, status, step, visualSearching, identificationResult,
-      matchConfidence, autoResult, identified, available: available && (provider !== "local" || !!backImg), anthropicAvailable,
+      matchConfidence, autoResult, referenceMatch, identified, available: available && (provider !== "local" || !!backImg), anthropicAvailable,
     },
   };
 }

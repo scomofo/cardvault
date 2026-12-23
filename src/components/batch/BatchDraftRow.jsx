@@ -1,7 +1,9 @@
+import { samePrintKey } from "../../lib/stackPlan";
 import { draftPreview, conditionLabel } from "../../lib/batchDraft";
 import { CONDITIONS, TYPES } from "../../lib/constants";
 import { fmtShort } from "../../lib/utils";
 import BatchPhoto from "./BatchPhoto";
+import ReferenceDetails from "../ReferenceDetails";
 import StackRowAdvice, { PriceOptions } from "./StackRowAdvice";
 
 function MatchReview({ entry, actions, disabled, confirm }) {
@@ -25,6 +27,7 @@ function MatchReview({ entry, actions, disabled, confirm }) {
     {match.provider === "local" && <p>Local match from {match.checklist || "your collection"} · No API call</p>}
     {match.reused && <p>Reused identical photos · No extra API call</p>}
     {!good && details && <p>{details}</p>}
+    {match.provider === "local" && <ReferenceDetails details={match.referenceDetails} truncated={match.referenceDetailsTruncated} />}
     {match.evidence && <p>{match.evidence}</p>}
     {match.reasons?.length > 0 && <p>{match.reasons.join(" ")}</p>}
   </section>;
@@ -34,6 +37,7 @@ export default function BatchDraftRow({ entry, actions, disabled, onNavigate }) 
   const status = actions.readiness(entry), preview = draftPreview(entry);
   const saved = entry.stage === "saved";
   const info = actions.plan.byId.get(entry.id);
+  const reference = entry.identification;
   const net = info ? info.net : status.proceeds;
   const edit = (updates) => actions.patch(entry.id, updates);
   return (
@@ -48,6 +52,10 @@ export default function BatchDraftRow({ entry, actions, disabled, onNavigate }) 
         <div className="batch-row-total"><span className="badge badge-dim">{saved ? "Draft saved" : status.bucket === "lot" ? "Lot / low return" : status.ready ? "Ready for draft" : "Needs review"}</span><strong>{net == null ? "—" : fmtShort(net)}</strong><small>Estimated proceeds</small></div>
       </div>
       {!saved && <MatchReview entry={entry} actions={actions} disabled={disabled} confirm={() => edit({ identityConfirmed: true })} />}
+      {entry.identityConfirmed && reference?.provider === "local" && reference.referenceDetails?.length > 0 &&
+        reference.suggestion && samePrintKey(reference.suggestion) === samePrintKey(entry.card) && (
+          <ReferenceDetails details={reference.referenceDetails} truncated={reference.referenceDetailsTruncated} />
+      )}
       {info && <StackRowAdvice info={info} disabled={disabled} edit={edit} />}
       {entry.error && <p className="batch-error" role="alert">{entry.error}</p>}
       {!saved && status.issues.length > 0 && <p className="batch-help">{status.issues.join(" · ")}</p>}

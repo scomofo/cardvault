@@ -107,9 +107,13 @@ Each computer stores its own unfinished batches. For a hardware check on each sy
 Example checklist
 
 ```csv
-Player,Set,Year,Card Number,Type
-Example Player,Example Series,2024,007,sports
+Player,Set,Year,Card Number,Type,Artist,Design Year,Variant,Note
+Example Player,Example Series,2024,007,sports,Example Artist,1984/87,Blue,Horizontal
 ```
+
+Use **Year** for the issue year. **Artist**, **Design Year**, **Variant** (or **Parallel** or **Finish**) and **Note** are optional reference fields. Keep one variant column. Reimport older checklists to index these fields. Distinct designs and finishes stay separate. Scan and Batch show up to eight options for the same identity. Check the physical card before entering a finish. Checklist details stay out of inventory, listing text and AI requests.
+
+For **Topps Project70**, select the issue year for the stack under **Set lock** and draw the number area around the collector number. The matcher ignores the word Project70 in the locked set name when reading an unlabelled number. Explicit conflicting numbers still require review.
 
 Without a set lock, the local English OCR worker loads when there are reference cards. A match needs one unambiguous printed collector code, full name, set and year or season. The worker can miss stylized text, glare, unlabeled numeric codes and backs with several years of statistics. Review every parallel and finish separately. Checklists are searchable on the device that imported them. They stay outside your collection, marketplace listings, sales totals and JSON backups. Keep the original files to import on a second computer. Replacing a file with the same name updates its index.
 
@@ -126,6 +130,15 @@ CardVault checks local references and up to 500 recent results for identical pho
 5. Enter postage, packaging, buyer shipping and asking prices. The adjustable C$5 target is the amount you aim to keep on a single after those costs and marketplace fees. It is a sorting preference. The separate C$50 value threshold flags cards for closer review. A card's own minimum proceeds can block its draft.
 6. **Selling plan** suggests player, team or bulk groups for low returns. Comparable base copies can share a quantity suggestion after separate review. Hold a group to keep the cards out of individual drafts. You can export each group's CSV or release it. Grouping preserves each copy and its photos. Combined listings require separate creation.
 7. After a sale, use the **Picking list** on Home or in Sales to pull paid, unshipped cards by location. The printed list keeps order references. Checking a row never marks an order shipped.
+
+### Check batch performance
+
+Return to **Batch** after capture. The dashboard covers photo cards still in this queue, including saved drafts until you clear them. Filters and selection do not change it. Retaking a photo clears the old result. A retry replaces it.
+
+- **Local matches** measures how many completed reads matched on this device. Failed reads stay in the denominator. The summary also shows matches that reused earlier results without another API call.
+- **Reviewed accuracy** compares the suggested name, set, issue year and card number against the values you confirmed. Only complete pairs of identities count. Corrections count after you confirm again. Finish and condition still need separate inspection.
+- **Average ID time** includes photo loading, recognition and provider waits for timed results and failures. It excludes time spent waiting in the queue or handling cards.
+- **Est. API savings** values local or reused results from OCR then OpenAI at the current calculator cost for one photo ID. Local-only mode, Anthropic, price lookups and older rows without a recorded mode are excluded. Use the device usage panel for reported consumption.
 
 ### Control OpenAI usage
 

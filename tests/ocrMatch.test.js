@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasMatchCandidates, matchPrintedCard } from "../src/lib/ocrMatch.js";
+import { hasMatchCandidates, matchPrintedCard, referenceDetail } from "../src/lib/ocrMatch.js";
 import { createIdentifier } from "../src/lib/identifyOnce.js";
 import { applyIdentification } from "../src/lib/cardIdentification.js";
 import { newDraftEntry } from "../src/lib/batchDraft.js";
@@ -66,6 +66,58 @@ test("multiple copies can agree on one identity but competing identities force a
   const other = { ...card, name: "Another Player" };
   assert.equal(matchPrintedCard(hit + "\nAnother Player", [card, other]), null);
   assert.equal(matchPrintedCard(hit, [card, { ...card, set: "O-Pee-Chee" }]), null);
+});
+
+test("a season following Team Card stays part of the printed identity, not a second number", () => {
+  const team = { ...card, name: "Team Card", set: "Topps Project70", year: "2021" };
+  const back = "TEAM CARD\n2021 Topps Project70\nNo. 050";
+  assert.equal(matchPrintedCard(back, [team])?.name, team.name);
+  assert.equal(matchPrintedCard(back.replace("2021", "2020"), [team]), null);
+  assert.equal(matchPrintedCard(back + "\nCard #051", [team]), null);
+});
+
+test("local OCR offers distinct matching checklist details for review without inferring a variant", () => {
+  const owned = { ...card, artist: "Private notes", variant: "Inventory finish" };
+  const ref = { ...card, type: "other", checklist: "first.csv", artist: "  Artist A  ", designYear: "1956", variant: "Foil" };
+  const plain = { ...ref, artist: " ", designYear: null, variant: "" };
+  assert.equal("referenceDetails" in matchPrintedCard(hit, [owned, plain]), false);
+  const result = matchPrintedCard(hit, [
+    owned, ref, { ...ref, checklist: "second.csv", artist: "Artist A" },
+    { ...plain, artist: "Artist B", note: "Check back" }, { ...ref, number: "051", variant: "Wrong number" },
+    { ...ref, name: "Other Player", variant: "Wrong name" }, { ...ref, year: "2019", variant: "Wrong year" },
+  ]);
+  assert.deepEqual(result.referenceDetails, [
+    { artist: "Artist A", designYear: "1956", variant: "Foil" }, { artist: "Artist B", note: "Check back" },
+  ]);
+  assert.equal(result.type, "sports");
+  assert.equal(result.variantStatus, "unclear");
+  assert.equal(result.parallel, "");
+  assert.equal(result.variant, undefined);
+});
+
+test("checklist hints retain combined artwork years and reject malformed details", () => {
+  for (const designYear of ["1984/87", "1986/87", "1988/1990"]) {
+    assert.equal(referenceDetail({ designYear }).designYear, designYear);
+  }
+  assert.deepEqual(referenceDetail({ artist: "  Artist\t A ", designYear: 1956, variant: false, note: "Check\n   stamp", price: 123 }),
+    { artist: "Artist A", designYear: "1956", note: "Check stamp" });
+  for (const row of [
+    { artist: "A".repeat(121), designYear: "2021-22", variant: "V".repeat(81), note: "N".repeat(241) },
+    { artist: "=1+1", designYear: 1700, variant: "-formula", note: "  @formula" },
+    { artist: "https://example.org", designYear: "unknown", variant: "data:image/png", note: "Value sk-0123456789abcdef" },
+    { artist: "Artist\u0000A", designYear: {}, variant: " ", note: ["note"] },
+  ]) assert.equal(referenceDetail(row), null);
+});
+
+test("only unique checklist hints count toward the display limit and later conflicts still stop matching", () => {
+  const refs = Array.from({ length: 9 }, (_, i) => ({ ...card, checklist: "first.csv", variant: "Variant " + i }));
+  const atLimit = matchPrintedCard(hit, [...refs.slice(0, 8), refs[0]]);
+  assert.equal(atLimit.referenceDetails.length, 8);
+  assert.equal(atLimit.referenceDetailsTruncated, undefined);
+  const overLimit = matchPrintedCard(hit, refs);
+  assert.deepEqual(overLimit.referenceDetails, atLimit.referenceDetails);
+  assert.equal(overLimit.referenceDetailsTruncated, true);
+  assert.equal(matchPrintedCard(hit, [...refs, { ...refs[0], type: "pokemon" }]), null);
 });
 
 test("no OCR is needed without complete valid references", () => {

@@ -1,6 +1,6 @@
 import { CARD_TYPES } from "./aiIdentity.js";
 import { parseDelimited } from "./delimited.js";
-import { codeKey, hasMatchCandidates } from "./ocrMatch.js";
+import { codeKey, hasMatchCandidates, referenceDetail } from "./ocrMatch.js";
 
 const MAX_ROWS = 50_000;
 const tooMany = "Split the checklist into files with at most 50,000 rows each.";
@@ -8,9 +8,14 @@ const badQuotes = "Check the quotation marks in the checklist. Double any quotes
 const aliases = {
   name: ["name", "player", "playername", "playerathlete", "athlete", "cardname", "character", "subject"],
   set: ["set", "setname", "cardset", "cardsetname"],
-  year: ["year", "season", "cardyear", "setyear", "yearseason", "releaseyear"],
+  year: ["year", "season", "cardyear", "setyear", "yearseason", "releaseyear", "issueyear"],
   number: ["#", "number", "num", "no", "card#", "cardnumber", "cardnum", "cardno", "collector#", "collectornumber", "collectorno"],
   type: ["type", "cardtype", "gametype"],
+  artist: ["artist", "artistname", "illustrator"],
+  designYear: ["designyear", "originaldesignyear", "yearofdesign"],
+  variant: ["variant", "variation", "parallel", "finish", "edition", "parallelvariant", "variantparallel"],
+  // Leave generic inventory "Notes" and other private seller fields out.
+  note: ["note", "referencenote", "checklistnote"],
 };
 const headerFields = new Map(Object.entries(aliases).flatMap(([field, names]) => names.map((name) => [name, field])));
 const label = (text) => text.normalize("NFKD").toLowerCase().replace(/[^a-z0-9#]/g, "");
@@ -82,7 +87,7 @@ function reference(row, defaults) {
   const set = clean(row.set), year = clean(row.year), type = clean(row.type);
   if (!name || !number || set == null || year == null || type == null) return null;
   const card = { name, set: set || defaults.set, year: year || defaults.year, number, type: types.get(label(type)) || "other" };
-  return hasMatchCandidates([card]) ? card : null;
+  return hasMatchCandidates([card]) ? { ...card, ...referenceDetail(row) } : null;
 }
 
 export function parseChecklist(text, { set, year } = {}) {
@@ -97,7 +102,8 @@ export function parseChecklist(text, { set, year } = {}) {
   for (const row of rows) {
     const card = reference(row, defaults);
     if (!card) { skipped++; continue; }
-    const key = JSON.stringify([card.name, card.set, card.year, codeKey(card.number), card.type]).toLowerCase();
+    // The same printed number can have several artwork or finish options.
+    const key = JSON.stringify({ ...card, number: codeKey(card.number) }).toLowerCase();
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
     cards.push(card);

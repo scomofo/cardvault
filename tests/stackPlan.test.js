@@ -237,3 +237,16 @@ test("base confirmation is limited to high confidence two-sided matches or verif
   }
   assert.equal(ai.identityConfirmed, false);
 });
+
+test("checklist options that need a finish check cannot enter quick base confirmation", () => {
+  const base = row("01", {}, { identityConfirmed: false });
+  const identification = { provider: "local", locked: true, confidence: "high", suggestion: base.card,
+    variantStatus: "unclear", uncertainties: ["Verify finish"] };
+  assert.equal(analyze({ ...base, identification }).allowQuick, true);
+  for (const options of [
+    { referenceDetails: [{ variant: "Foil" }] },
+    { referenceDetails: [{ note: "Chase" }] },
+    { referenceDetails: [{ artist: "A" }, { artist: "B" }] },
+    { referenceDetailsTruncated: true },
+  ]) assert.equal(analyze({ ...base, identification: { ...identification, ...options } }).allowQuick, false);
+});

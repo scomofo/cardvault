@@ -32,20 +32,45 @@ export function hasMatchCandidates(catalog) {
   return Array.isArray(catalog) && catalog.some(reference);
 }
 
-function backClues(backText) {
+const detailLimits = { artist: 120, designYear: 9, variant: 80, note: 240 };
+const maxDetails = 8;
+
+// Checklist hints are for inspection only. Keep them outside the card identity.
+export function referenceDetail(row) {
+  const detail = {};
+  for (const [field, limit] of Object.entries(detailLimits)) {
+    const raw = row?.[field];
+    if (field === "designYear") {
+      if (/^(?:18|19|20)\d{2}(?:\/(?:(?:18|19|20)?\d{2}))?$/.test(text(raw))) detail.designYear = text(raw);
+      continue;
+    }
+    if (typeof raw !== "string") continue;
+    const value = raw.replace(/[ \t\r\n]+/g, " ").trim();
+    if (!value || value.length > limit || /^[=+@-]|[\p{Cc}\p{Cf}]|:\/\/|www\.|data:|sk-[a-z0-9_-]{12,}/iu.test(value)) continue;
+    detail[field] = value;
+  }
+  return Object.keys(detail).length ? detail : null;
+}
+
+function backClues(backText, lockedSet = "") {
   const printed = fold(typeof backText === "string" ? backText : "");
   const codes = new Set(), excluded = new Set();
   // A bare number can be a jersey number, stat, date, or serial. Require a
   // printed marker unless the whole token is a distinctive collector code.
   const labels = /(?:#|\bno(?:\.|(?=[\s:#]|\d))|\b(?:number|card)\b)[\s:#]*(?=[a-z0-9/-]*\d)([a-z0-9]+(?:[-/][a-z0-9]+)*)(?![\p{L}\p{N}/-]|\.\d)/gu;
   const rest = printed.replace(labels, (match, code, index) => {
+    // "Team Card 2021" contains a name and season. Keep both for verification.
+    if (season.test(code) && /^card\s+\d/.test(match)) return match;
     if (/\b(?:jersey|uniform|rank|serial)\s*$/.test(printed.slice(0, index))) excluded.add(code);
     else codes.add(code);
     return " ";
   });
   const tokens = new Set(rest.split(/[^\p{L}\p{N}/-]+/u));
   if (!codes.size) {
-    for (const token of tokens) if (/^[a-z]{2,}-?\d{2,}/.test(token)) codes.add(token);
+    // A set token such as Project70 is not a second number. Explicitly
+    // labelled codes above always count, even if they also occur in the set.
+    const setTokens = new Set(fold(lockedSet).split(/[^\p{L}\p{N}/-]+/u));
+    for (const token of tokens) if (/^[a-z]{2,}-?\d{2,}/.test(token) && !setTokens.has(token)) codes.add(token);
   }
   return { codes, tokens, rest, excluded };
 }
@@ -84,6 +109,8 @@ export function matchPrintedCard(backText, catalog) {
 
 function resolveReference(catalog, code, year, accepts) {
   let match = null, identity = "", checklist;
+  const details = new Map();
+  let truncated = false;
   for (const card of catalog) {
     if (!card || text(card.year) !== year) continue;
     if (codeKey(storedNumber(card)) !== code) continue;
@@ -91,7 +118,15 @@ function resolveReference(catalog, code, year, accepts) {
     if (!candidate || !accepts(candidate)) continue;
     const key = JSON.stringify([words(candidate.name), words(candidate.set), candidate.year, code]);
     if (match && identity !== key) return { ambiguous: true };
-    if (card.checklist) checklist = card.checklist;
+    if (card.checklist) {
+      checklist = card.checklist;
+      const detail = !truncated && referenceDetail(card);
+      if (detail) {
+        const id = JSON.stringify(detail);
+        if (details.size < maxDetails) details.set(id, detail);
+        else if (!details.has(id)) truncated = true;
+      }
+    }
     // A checklist may lack the category stored with a personal copy.
     // Keep a specific type, and still reject two competing known types.
     if (match && candidate.type !== match.type) {
@@ -101,6 +136,8 @@ function resolveReference(catalog, code, year, accepts) {
     match = candidate;
     identity = key;
   }
+  if (details.size) match.referenceDetails = [...details.values()];
+  if (truncated) match.referenceDetailsTruncated = true;
   return { match, checklist };
 }
 
@@ -109,7 +146,7 @@ const includesPhrase = (sentence, phrase) => (" " + words(sentence) + " ").inclu
 // Only a seller-selected number area may supply an unlabelled numeric code.
 // A contradiction stops this scan before the cloud fallback can spend a credit.
 export function lockedClues(backText, numberText, lock) {
-  const { codes, tokens, rest, excluded } = backClues(backText);
+  const { codes, tokens, rest, excluded } = backClues(backText, lock.set);
   const area = lock.region ? fold(text(numberText)) : "";
   const crop = area.match(/^(?:card\s+)?(?:(?:no\.?|number)\s*[:#]?\s*)?#?\s*([a-z0-9]+(?:[-/][a-z0-9]+)*)$/);
   const cropped = crop ? codeKey(crop[1]) : "";

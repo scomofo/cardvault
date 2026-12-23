@@ -3,6 +3,7 @@ import Camera from "../Camera";
 import TokenUsage from "../TokenUsage";
 import SetLock from "../SetLock";
 import AutoIdentify from "../AutoIdentify";
+import ReferenceDetails from "../ReferenceDetails";
 import CaptureStationSetup from "./CaptureStationSetup";
 import {
   IconChevron,
@@ -33,9 +34,9 @@ export function ScanSuggestion({ result, onApply, onDismiss }) {
       <h3 className="mt-8">{name}</h3>
       {result.suggestion.local && <p>Local match from {result.suggestion.checklist || "your collection"} · No API call</p>}
       {result.suggestion.reused && <p>Reused identical photos · No extra API call</p>}
-      {result.suggestion.reused && <p>Reused a match for these photos. No new identification request.</p>}
       {details && <p className="text-sm mt-4">{details}</p>}
       {context && <p className="text-xs text-dim mt-4">{context}</p>}
+      {result.suggestion.local && <ReferenceDetails details={result.suggestion.referenceDetails} truncated={result.suggestion.referenceDetailsTruncated} />}
       <p className="text-xs mt-8">
         {variantStatus === "base" ? "Possible base card" : variantStatus === "variant" ? "Possible variant" : "Variant unclear"}. Check the number and finish against your card.
       </p>

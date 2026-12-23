@@ -417,12 +417,13 @@ test("real local OCR reads a synthetic back via " + source + " without a paid ca
     await settings();
     await page.getByText("Import a checklist", { exact: true }).click();
     await page.getByLabel("Checklist file").setInputFiles({
-      name: source, mimeType: "text/csv", buffer: Buffer.from("Player,Card Number,Parallel\nOlivia Lake,215,Gold\nTest Rookie,007,Blue\n"),
+      name: source, mimeType: "text/csv", buffer: Buffer.from("Player,Card Number,Parallel,Artist,Design Year\nOlivia Lake,215,Gold,Example Artist,1984/87\nTest Rookie,007,Blue,Second Artist,1992\n"),
     });
     await page.getByLabel("Default set").fill("Premier");
     await page.getByLabel("Default year or season").fill("2024");
     await button("Preview checklist").click();
     await page.getByText(/Test Rookie.+#007/).waitFor();
+    await page.getByText(/Example Artist.*1984.87.*Gold/).waitFor();
     await button("Save checklist").click();
     await page.getByText(/hockey.csv · 2 reference cards/).waitFor();
     assert.equal((await api(url, "items")).length, 0);
@@ -459,10 +460,31 @@ test("real local OCR reads a synthetic back via " + source + " without a paid ca
   assert.equal(await row.getByLabel("Card number").inputValue(), "215");
   assert.equal(await row.getByLabel("Parallel / variant").inputValue(), "");
   assert.equal(await row.getByLabel("Exact identity and variant reviewed").isChecked(), false);
+  const dashboard = page.getByRole("region", { name: "Batch performance" });
+  await dashboard.getByText("1 of 1 reads").waitFor();
+  await dashboard.getByText("1 OpenAI call avoided").waitFor();
+  await dashboard.getByText("1 timed read").waitFor();
+  await dashboard.getByText("Confirm a match to start").waitFor();
+  if (source === "hockey.csv") {
+    await row.getByRole("group", { name: "Checklist reference" }).getByText(/Example Artist.*1984.87.*Gold/).waitFor();
+  }
+  await row.getByLabel("Exact identity and variant reviewed").check();
+  await dashboard.getByText("1 of 1 unchanged").waitFor();
+  await row.getByLabel("Card number").fill("0215");
+  await dashboard.getByText("Confirm a match to start").waitFor();
+  await row.getByLabel("Exact identity and variant reviewed").check();
+  await dashboard.getByText("0 of 1 unchanged").waitFor();
   await page.getByLabel("Identification method").selectOption("local");
   await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
   await upload.setInputFiles(files(photo));
   await page.getByText(/No unique local match/).waitFor();
+  await dashboard.getByText("1 of 2 reads").waitFor();
+  await dashboard.getByText("1 matched without a new API call · 1 failed").waitFor();
+  assert.ok(await dashboard.evaluate((panel) => panel.scrollWidth <= panel.clientWidth));
+  await home();
+  await tab("Batch").click();
+  await dashboard.getByText("0 of 1 unchanged").waitFor();
+  await dashboard.getByText("1 OpenAI call avoided").waitFor();
   assert.deepEqual(paid, []);
   assert.deepEqual(external, []);
   if (source === "hockey.csv") {
