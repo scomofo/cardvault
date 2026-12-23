@@ -10,6 +10,16 @@ inventory. Front/back import pairing is explicit and follows selection order;
 unpaired files are fronts, not guessed pairs. Existing inventory cards are reused,
 not cloned, and cards that are sold, listed, drafted or already selected are blocked.
 
+**Auto-identify new pairs** is optional and starts with new paired captures or
+imports. Choose **Local OCR only** to check printed card backs against your
+inventory, reviewed batch entries and downloaded checklists without using API
+credits. Import checklists in **More → Settings → Reference checklists**. For
+cloud assistance, **OCR then OpenAI** or **OCR then Anthropic** can send one
+reduced photo pair on a local miss. Keep scanning while the queue processes.
+**Identify selected** covers unfinished unnamed photos, including fronts only.
+**Check matches** filters uncertain matches and failed reads. Replacing a photo
+invalidates its suggestion and preserves your own corrections.
+
 Review the exact identity/variant and inspected raw condition. AI identification
 fills empty fields, preserves corrections and retains unverified pricing sources;
 it never confirms an identity for you. Enter a price and postage estimate, then
@@ -17,7 +27,7 @@ review/edit the generated title and description. Saved presets remember selling
 cost assumptions and location defaults, not a claim about inspected condition.
 Applying defaults or an inspected condition to selected cards is explicit.
 
-Filter by Needs review, Ready, Lot / low return or Saved drafts. A card below the
+Filter by Needs review, Check matches, Ready, Lot / low return or Saved drafts. A card below the
 chosen minimum proceeds stays held unless you explicitly allow individual selling.
 Save the selected ready cards together. Failed and unresolved cards remain in the
 queue, and saved rows link to their existing Sales draft. Saving never calls a

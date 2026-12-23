@@ -3,6 +3,7 @@ import { useData } from "../lib/DataContext";
 import { deriveSellerWorkflow, orderContents } from "../lib/sellerWorkflow";
 import { IconCamera, IconChevron, Skeleton } from "./Icons";
 import DraftPreparation from "./DraftPreparation";
+import PickingList from "./PickingList";
 import "../styles/seller.css";
 
 const GROUPS = {
@@ -18,7 +19,7 @@ const GROUPS = {
 };
 
 export default function SellerHome({ onNavigate }) {
-  const { catalog, listings, orders, sales, loading } = useData();
+  const { catalog, listings, orders, sales, loading, useServer } = useData();
   const contents = useMemo(() => orderContents(sales, catalog), [sales, catalog]);
   const workflow = useMemo(() => deriveSellerWorkflow({ catalog, listings, orders }), [catalog, listings, orders]);
   const [selectedGroup, setSelectedGroup] = useState(null);
@@ -49,6 +50,7 @@ export default function SellerHome({ onNavigate }) {
         <h2>{GROUPS[group].label}</h2>
         {group === "prepare" ? <DraftPreparation cards={rows} onNavigate={onNavigate} onWorkStarted={() => setSelectedGroup("prepare")} /> : <>
           <p>{GROUPS[group].description}</p>
+          {group === "ship" && <PickingList orders={orders} sales={sales} catalog={catalog} stale={!useServer} />}
           {rows.length === 0 && <p className="seller-note">Nothing waiting here.</p>}
           {rows.map((record) => <button className="seller-task" key={record.id} onClick={() => openRecord(record)}>
             <span><strong>{contents.get(record.id)?.length > 1 ? `${contents.get(record.id).length} cards · ${record.externalOrderId || "One parcel"}` : record.cardName || record.card_name || "Open record"}</strong>

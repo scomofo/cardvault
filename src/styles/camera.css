@@ -59,3 +59,19 @@
 .camera-controls label { display: grid; gap: 3px; }
 .camera-controls input[type="range"] { width: 100%; min-width: 0; accent-color: var(--acc); }
 .camera-controls input[type="checkbox"] { justify-self: start; }
+.capture-progress > span { min-width: 0; overflow-wrap: anywhere; }
+.capture-progress small { display: block; color: var(--tx2); }
+.camera-auto {
+  margin: 8px auto;
+  max-width: 540px;
+  font-size: .85rem;
+}
+.camera-auto:empty { display: none; }
+.camera-auto p { color: var(--tx2); margin: 4px 0; }
+.camera-auto.is-on {
+  border: 1px solid var(--acc-brd);
+  background: var(--acc-bg);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+.camera-auto-cue { font-weight: 700; color: var(--acc2); margin-bottom: 6px; }

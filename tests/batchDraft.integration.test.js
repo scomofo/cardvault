@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { startTestServer } from "./helpers/testServer.js";
 import { newDraftEntry, buildDraftPayload } from "../src/lib/batchDraft.js";
+import { applyIdentification } from "../src/lib/cardIdentification.js";
 const PHOTO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 async function post(baseUrl, path, body) {
   const response = await fetch(baseUrl + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -30,6 +31,31 @@ test("reviewed batch route atomically creates unpublished inventory and a draft,
   assert.equal(listings[0].externalListingId, null);
   assert.equal(listings[0].shipping, 0);
   assert.equal(items[0].costBasis, 12);
+});
+test("reviewed identification details survive draft creation and inventory reload", async (t) => {
+  const { baseUrl } = await startTestServer(t, { dirPrefix: "cardvault-batch-identity-" });
+  const entry = newDraftEntry({ id: "identified", card: {
+    frontImgId: "img_identified_front", backImgId: "img_identified_back", condition: "near_mint", notes: "From box 12",
+  } });
+  const identified = applyIdentification(entry, {
+    name: "Example Player", set: "Test", year: "2020-21", number: "YG-007", type: "sports",
+    sport: "Hockey", team: "Example Team", manufacturer: "Upper Deck",
+    confidence: "high", variantStatus: "base", evidence: "Front shows Example Player. Back reads Base #YG-007.",
+  });
+  const body = buildDraftPayload({ ...identified, identityConfirmed: true, conditionConfirmed: true, price: "30", shippingCost: "2" }, "test-batch");
+  await upload(baseUrl, body);
+  const result = await post(baseUrl, "/api/listings/draft", body);
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  const reload = await fetch(baseUrl + "/api/items/identified");
+  assert.equal(reload.status, 200);
+  for (const card of [result.body.item, await reload.json()]) {
+    assert.equal(card.sport, "Hockey");
+    assert.equal(card.team, "Example Team");
+    assert.equal(card.manufacturer, "Upper Deck");
+    assert.equal(card.number, "YG-007");
+    assert.equal(card.notes, "From box 12");
+    assert.equal(card.identification, undefined);
+  }
 });
 test("missing photos or confirmation cannot leave a half-created item or listing", async (t) => {
   const { baseUrl } = await startTestServer(t, { dirPrefix: "cardvault-batch-block-" });

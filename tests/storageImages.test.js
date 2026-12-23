@@ -15,6 +15,8 @@ function createIndexedDbMock() {
   }
 
   class MockObjectStore {
+    createIndex() {}
+
     put(value, key) {
       store.set(key, value);
     }
@@ -82,7 +84,9 @@ function createIndexedDbMock() {
       };
     }
 
-    createObjectStore() {}
+    createObjectStore() {
+      return new MockObjectStore();
+    }
 
     transaction(_name, mode) {
       return new MockTransaction(mode);

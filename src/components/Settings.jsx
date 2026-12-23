@@ -14,6 +14,7 @@ import { collectBackupImages, restorePhotos, validateRestore } from "../lib/coll
 import { clearAllImages, exportAllImages, importAllImages, loadImage } from "../lib/storage";
 import { IconDownload, IconUpload, IconTrash, IconBarChart, IconCheck, IconZap, IconPlus, Spinner } from "./Icons";
 
+import ReferenceChecklists from "./settings/ReferenceChecklists";
 import ApiKeySection from "./settings/ApiKeySection";
 import EbayConnectionSection from "./settings/EbayConnectionSection";
 import ShippingProviderConnectionsSection from "./settings/ShippingProviderConnectionsSection";
@@ -644,6 +645,7 @@ export default function Settings() {
       <h1 className="page-title">Settings</h1>
 
       <ApiKeySection />
+      <ReferenceChecklists />
       <EbayConnectionSection />
 
       <MarketplaceConnectionsSection />

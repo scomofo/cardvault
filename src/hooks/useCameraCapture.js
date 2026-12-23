@@ -121,18 +121,24 @@ export function useCameraCapture({ onCapture, continuous, disabled }) {
     });
   }, [ready, starting, disabled]);
 
-  const snap = useCallback(() => {
+  const snap = useCallback((immediate = false) => {
     if (!ready || disabled || starting) return;
     return gate.current.run(async () => {
       const request = generation.current;
       setBusy(true);
       setError("");
       try {
-        const result = await captureCameraImage({ framing, video: videoRef.current, canvas: canvasRef.current, track: streamRef.current?.getVideoTracks()[0] });
+        // Automatic shots use the full video frame that passed stability checks.
+        // A delayed still could arrive after the user starts flipping the card.
+        const result = await captureCameraImage({
+          framing, video: videoRef.current, canvas: canvasRef.current, track: streamRef.current?.getVideoTracks()[0],
+          ...(immediate ? { ImageCaptureClass: null } : {}),
+        });
         if (request !== generation.current) return;
-        setNotice(result.notice);
-        await onCapture(result.dataUrl);
+        setNotice(immediate ? "Captured the steady preview frame." : result.notice);
+        const accepted = await onCapture(result.dataUrl);
         if (request === generation.current && !continuous) stop();
+        return accepted !== false;
       } catch (failure) { if (request === generation.current) setError(failure.message || "Photo capture failed. Try again."); }
       finally { setBusy(false); }
     });

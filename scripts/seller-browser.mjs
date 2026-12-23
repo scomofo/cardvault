@@ -7,7 +7,7 @@ import { startTestServer } from "../tests/helpers/testServer.js";
 
 const photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNGcAAAAASUVORK5CYII=";
 const card = { name: "Traded Rookie", id: "one", frontImgId: "img_one_front", backImgId: "img_one_back" };
-const server = async (t) => (await startTestServer(t, { dirPrefix: "cardvault-browser-" })).baseUrl;
+const server = async (t) => (await startTestServer(t, { dirPrefix: "cardvault-browser-", env: { OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" } })).baseUrl;
 async function api(url, path, data) {
   const response = await fetch(url + "/api/" + path, data && {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
@@ -221,7 +221,7 @@ async function installCamera(page, name, platform) {
       function paint() {
         ctx.fillStyle = "#216055";
         ctx.fillRect(0, 0, 800, 600);
-        ctx.fillStyle = "white";
+        ctx.fillStyle = window.phoneTest.paper || "white";
         ctx.fillRect(250, 90, 300, 420);
       }
       paint();
@@ -267,8 +267,27 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
       return [img.naturalWidth, img.naturalHeight];
     }), [545, 727]);
     await button(/Capture back/).waitFor();
+    // Hold the first save acknowledgement, just as a busy device can. An
+    // optimistic batch count must not signal readiness for the next shot.
+    await page.evaluate(() => {
+      const proto = IDBTransaction.prototype;
+      const original = Object.getOwnPropertyDescriptor(proto, "oncomplete");
+      Object.defineProperty(proto, "oncomplete", {
+        ...original, set(handler) {
+          if (this.mode !== "readwrite" || !this.objectStoreNames.contains("batch_sessions")) {
+            return original.set.call(this, handler);
+          }
+          Object.defineProperty(proto, "oncomplete", original);
+          original.set.call(this, (event) => { window.phoneTest.finishSave = () => handler.call(this, event); });
+        },
+      });
+    });
     await page.keyboard.press("Space");
     const progress = page.locator(".capture-progress");
+    await page.waitForFunction(() => !!window.phoneTest.finishSave);
+    await progress.getByText(/Saving pair/).waitFor();
+    assert.equal(await progress.locator("strong").innerText(), "0 in batch");
+    await page.evaluate(() => window.phoneTest.finishSave());
     await progress.getByText("1 in batch").waitFor();
     await page.keyboard.press("Space");
     await progress.getByText(/Flip for the back/).waitFor();
@@ -288,3 +307,627 @@ for (const [platform, name] of [["MacIntel", "Studio iPhone Camera"], ["Win32", 
     await button(/Needs review 2/).waitFor();
   });
 }
+
+const rookie = {
+  name: "Olivia Lake", year: "2024", set: "Premier", number: "215", type: "sports",
+  confidence: "high", evidence: "Back #215 Base", variantStatus: "base", uncertainties: [],
+};
+
+test("Settings stores a masked OpenAI key on the server and provider changes withdraw automatic consent", async (t) => {
+  const { page, home, settings, tab, button, url } = await open(t);
+  const fake = "sk-proj-browser-test-not-a-real-key";
+  await home();
+  await settings();
+  const field = page.getByLabel("OpenAI API key", { exact: true });
+  assert.equal(await field.getAttribute("type"), "password");
+  await field.fill(fake);
+  await button("Save OpenAI key").click();
+  await page.getByText("OpenAI API key saved", { exact: true }).waitFor();
+  assert.equal(await field.inputValue(), "");
+  const state = await api(url, "ai/status");
+  assert.equal(state.openai.configured, true);
+  assert.ok(!JSON.stringify(state).includes(fake));
+  assert.ok(!JSON.stringify(await api(url, "settings")).includes(fake));
+  assert.ok(!await page.evaluate((key) => JSON.stringify(localStorage).includes(key), fake));
+  await tab("Batch").click();
+  const method = page.getByLabel("Identification method");
+  await method.waitFor();
+  assert.equal(await method.inputValue(), "openai");
+  const toggle = page.getByRole("checkbox", { name: "Auto-identify new pairs" });
+  await toggle.check();
+  await method.selectOption("local");
+  assert.equal(await toggle.isChecked(), false);
+  await tab("Scan").click();
+  await method.waitFor();
+  assert.equal(await method.inputValue(), "local");
+  assert.equal(await toggle.isChecked(), false);
+});
+
+test("batch photography continues during identification, matches the right pair and gates uncertain finishes", async (t) => {
+  const { page, home, button, tab } = await open(t);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await installCamera(page, "Camo", "Win32");
+  const calls = [], posts = [];
+  let finishFirst;
+  const hold = new Promise((resolve) => { finishFirst = resolve; });
+  await page.route("**/api/ai/status", (route) => route.fulfill({ json: { configured: true, openai: { configured: true }, anthropic: { configured: false } } }));
+  await page.route("**/api/ai/identify", async (route) => {
+    const data = route.request().postDataJSON();
+    calls.push(data);
+    const first = calls.length === 1;
+    if (first) await hold;
+    const headers = { "X-CardVault-Input-Tokens": "1400", "X-CardVault-Output-Tokens": "150" };
+    await route.fulfill({ headers, json: first ? rookie : { ...rookie, name: "Second card", confidence: "medium", variantStatus: "unclear", uncertainties: ["Check the foil."] } });
+  });
+  await home();
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await page.evaluate(() => localStorage.setItem("cv8_openaiCostSettings", JSON.stringify({ warning: 0.0003 })));
+  await button("Scan a batch").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await button("Connect iPhone").click();
+  await button(/Capture front/).waitFor();
+  const progress = page.locator(".capture-progress");
+  const pair = async (count) => {
+    await page.locator("video").click();
+    await page.keyboard.press("Space");
+    await button("Save front only").waitFor();
+    await page.keyboard.press("Space");
+    await progress.getByText(count + " in batch").waitFor();
+  };
+  try {
+    await pair(1);
+    await progress.getByText(/1 identifying/).waitFor();
+    await page.evaluate(() => { window.phoneTest.paper = "yellow"; });
+    await page.locator("video").evaluate((video) => new Promise((resolve) => video.requestVideoFrameCallback(() =>
+      video.requestVideoFrameCallback(() => resolve()))));
+    await pair(2);
+    await progress.getByText(/Second card/).waitFor();
+    await page.getByText(/Estimated OpenAI spending since reset has reached/).waitFor();
+    await button("Review 2 cards").click();
+    await page.getByText(/Check the foil/).waitFor();
+  } finally { finishFirst(); }
+  const first = page.locator(".batch-row").first();
+  await first.getByText("Olivia Lake", { exact: true }).waitFor();
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((body) => body.provider === "openai" && body.front && body.back && Object.keys(body).length === 3));
+  await first.getByRole("button", { name: "Confirm identity" }).click();
+  await first.locator("summary").first().click();
+  assert.equal(await first.getByLabel("Selling price (CAD)").inputValue(), "");
+  assert.equal(await first.getByLabel("I inspected this condition").isChecked(), false);
+  await button(/Check matches 1/).click();
+  assert.equal(await page.locator(".batch-row").count(), 1);
+  assert.equal(await button("Confirm identity").count(), 0);
+  await home();
+  await tab("Batch").click();
+  await first.getByText("Olivia Lake", { exact: true }).waitFor();
+  await page.getByText(/Check the foil/).waitFor();
+  assert.deepEqual(posts, ["/api/ai/identify", "/api/ai/identify"]);
+});
+
+for (const source of ["your collection", "hockey.csv"]) {
+test("real local OCR reads a synthetic back via " + source + " without a paid call, even with OpenAI enabled", async (t) => {
+  const { page, home, tab, url, settings, button } = await open(t);
+  if (source === "your collection") {
+    await api(url, "items", { id: "ref", name: rookie.name, year: rookie.year, cardSet: rookie.set, cardNumber: rookie.number, parallel: "Gold" });
+  } else {
+    await home();
+    await settings();
+    await page.getByText("Import a checklist", { exact: true }).click();
+    await page.getByLabel("Checklist file").setInputFiles({
+      name: source, mimeType: "text/csv", buffer: Buffer.from("Player,Card Number,Parallel\nOlivia Lake,215,Gold\nTest Rookie,007,Blue\n"),
+    });
+    await page.getByLabel("Default set").fill("Premier");
+    await page.getByLabel("Default year or season").fill("2024");
+    await button("Preview checklist").click();
+    await page.getByText(/Test Rookie.+#007/).waitFor();
+    await button("Save checklist").click();
+    await page.getByText(/hockey.csv · 2 reference cards/).waitFor();
+    assert.equal((await api(url, "items")).length, 0);
+  }
+  await page.route("**/api/ai/status", (route) => route.fulfill({ json: { configured: true, openai: { configured: true }, anthropic: { configured: false } } }));
+  await home();
+  const paid = [], external = [];
+  page.on("request", (request) => {
+    if (/^https?:/.test(request.url()) && !request.url().startsWith(url + "/")) external.push(request.url());
+    if (request.method() === "POST" && request.url().includes("/api/ai")) paid.push(request.url());
+  });
+  await page.route("**/api/ai/identify", (route) => route.fulfill({ status: 422, json: {} }));
+  await tab("Batch").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  const back = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 920; canvas.height = 1000;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, 920, 1000);
+    ctx.fillStyle = "black"; ctx.font = "bold 76px sans-serif";
+    ["OLIVIA LAKE", "PREMIER", "2024", "No. 215"].forEach((text, i) => ctx.fillText(text, 100, 150 + i * 190));
+    return canvas.toDataURL();
+  });
+  const files = (backData) => [photo, backData].map((url, i) => ({
+    name: i + ".png", mimeType: "image/png", buffer: Buffer.from(url.split(",")[1], "base64"),
+  }));
+  const upload = page.locator(".batch-intake input[type=file]");
+  await upload.setInputFiles(files(back));
+  await page.getByText("Local match from " + source + " · No API call").waitFor({ timeout: 35000 });
+  const row = page.locator(".batch-row").first();
+  await row.locator("summary").first().click();
+  assert.equal(await row.getByLabel("Card number").inputValue(), "215");
+  assert.equal(await row.getByLabel("Parallel / variant").inputValue(), "");
+  assert.equal(await row.getByLabel("Exact identity and variant reviewed").isChecked(), false);
+  await page.getByLabel("Identification method").selectOption("local");
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await upload.setInputFiles(files(photo));
+  await page.getByText(/No unique local match/).waitFor();
+  assert.deepEqual(paid, []);
+  assert.deepEqual(external, []);
+  if (source === "hockey.csv") {
+    await settings();
+    page.once("dialog", (dialog) => dialog.accept());
+    await button("Remove hockey.csv").click();
+    await button("Remove hockey.csv").waitFor({ state: "detached" });
+    assert.equal((await api(url, "items")).length, 0);
+    assert.equal((await api(url, "listings")).length, 0);
+  }
+});
+}
+
+async function openSingleScan(t) {
+  const { page, home, button, tab } = await open(t);
+  const calls = [], posts = [];
+  await page.route("**/api/ai/status", (route) => route.fulfill({ json: {
+    configured: false, openai: { configured: true }, anthropic: { configured: false },
+  } }));
+  await page.route("**/api/ai", (route) => route.abort());
+  await page.route("**/api/ai/identify", (route) => {
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({ json: {
+      name: "Test Rookie", set: "Premier", year: "2024", number: "007", type: "sports",
+      manufacturer: "Example", sport: "Hockey", team: "Blue", confidence: "medium",
+      evidence: "The back shows #007.", variantStatus: "unclear", uncertainties: ["Check the finish."],
+    } });
+  });
+  await home();
+  page.on("request", (request) => {
+    if (request.method() === "POST") posts.push(new URL(request.url()).pathname);
+  });
+  await tab("Scan").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  async function upload(side, color) {
+    const dataUrl = await page.evaluate((fill) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 600;
+      canvas.height = 640;
+      const context = canvas.getContext("2d");
+      context.fillStyle = fill;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL();
+    }, color);
+    const input = page.locator("input[capture]:enabled");
+    await input.waitFor({ state: "attached" });
+    await input.setInputFiles({
+      name: side + ".png", mimeType: "image/png", buffer: Buffer.from(dataUrl.split(",")[1], "base64"),
+    });
+    await button("Retake " + side).waitFor();
+    return dataUrl;
+  }
+  return { page, button, upload, calls, posts };
+}
+
+test("Scan sends only an opted-in pair, reuses it on retake and preserves corrections without pricing", async (t) => {
+  const { page, button, upload, calls, posts } = await openSingleScan(t);
+  const consent = page.getByRole("checkbox", { name: "Auto-identify new pairs" });
+  assert.equal(await consent.isChecked(), false);
+  await upload("front", "white");
+  await consent.check();
+  const back = await upload("back", "green");
+  await button("Retake front").click();
+  const front = await upload("front", "blue");
+  const suggestion = page.getByRole("region", { name: "Suggested card" });
+  await suggestion.getByText("Test Rookie").waitFor();
+  await suggestion.getByText("Check the finish.").waitFor();
+  assert.deepEqual(calls, [{ provider: "openai", front, back }]);
+  assert.equal(await button("ID Only").isDisabled(), true);
+  assert.equal(await button("Visual Search").isDisabled(), true);
+  await button("Skip").click();
+  await page.getByText("Identify & Price", { exact: true }).waitFor();
+  await suggestion.getByText("Test Rookie").waitFor();
+  await button("Step 1: Capture").click();
+  await suggestion.getByText("Test Rookie").waitFor();
+  await button("Skip").click();
+  await button("Use suggestion").click();
+  assert.equal(calls.length, 1);
+  await page.getByText("Card Details", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Card #").inputValue(), "007");
+  assert.equal(await page.getByLabel("Manufacturer").inputValue(), "Example");
+  const name = page.getByLabel("Name *", { exact: true });
+  await name.fill("My correction");
+  await button("Step 1: Capture").click();
+  await button("Retake back").click();
+  await upload("back", "green");
+  await button("Use suggestion").click();
+  assert.equal(await name.inputValue(), "My correction");
+  await button("Step 2: Identify").click();
+  assert.equal(await button("Search prices with Anthropic").isDisabled(), true);
+  await page.getByPlaceholder("Card name or search...").press("Enter");
+  await page.getByText(/Optional AI pricing requires Anthropic/).waitFor();
+  await page.reload();
+  await page.locator(".seller-stages").waitFor();
+  await page.getByRole("tab", { name: "Scan", exact: true }).click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await upload("front", "blue");
+  await upload("back", "green");
+  await page.getByText(/Reused identical photos/).waitFor();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(posts, ["/api/ai/identify"]);
+});
+
+test("Scan keeps front-only ID explicit with automatic identification off", async (t) => {
+  const { page, button, upload, calls, posts } = await openSingleScan(t);
+  const front = await upload("front", "orange");
+  assert.equal(calls.length, 0);
+  await button("ID Only").click();
+  await page.getByText("Identify & Price", { exact: true }).waitFor();
+  assert.deepEqual(calls, [{ provider: "openai", front, back: null }]);
+  assert.equal(await button("ID Only").isDisabled(), true);
+  assert.deepEqual(posts, ["/api/ai/identify"]);
+});
+
+test("a set lock reuses the number box and matches an unlabelled code locally", async (t) => {
+  const { page, url, home, tab, button } = await open(t);
+  await api(url, "items", { id: "example", name: "Test Rookie", year: "2024", cardSet: "Premier", cardNumber: "007", parallel: "Gold" });
+  await page.route("**/api/ai/status", (r) => r.fulfill({ json: { configured: true, openai: { configured: true }, anthropic: { configured: false } } }));
+  const paid = [];
+  await page.route("**/api/ai/identify", (route) => { paid.push(route.request().url()); return route.fulfill({ status: 422, json: {} }); });
+  await home();
+  await tab("Batch").click();
+  await page.getByText(/Unmatched pairs go to OpenAI/).waitFor();
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  const back = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1000; canvas.height = 650;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, 1000, 650);
+    ctx.fillStyle = "black"; ctx.font = "bold 56px Arial";
+    ctx.fillText("TEST ROOKIE", 40, 112);
+    ctx.fillText("007", 40, 304);
+    return canvas.toDataURL();
+  });
+  const files = [photo, back].map((data, i) => ({
+    name: i + ".png", mimeType: "image/png", buffer: Buffer.from(data.split(",")[1], "base64"),
+  }));
+  const lock = page.locator(".set-lock");
+  await lock.locator("summary").click();
+  await lock.getByLabel("Set name").fill("Premier");
+  await lock.getByLabel("Issue year").fill("2024");
+  await lock.getByLabel("Upload sample back").setInputFiles(files[1]);
+  const area = lock.getByRole("group", { name: "Draw number area" });
+  await area.getByRole("img").waitFor();
+  await area.scrollIntoViewIfNeeded();
+  const box = await area.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.02, box.y + box.height * 0.36);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.155, box.y + box.height * 0.51);
+  await page.mouse.up();
+  await lock.getByText("Number area selected").waitFor();
+  await button("Lock set").click();
+  await lock.getByText(/2024 · Premier · Number area saved/).waitFor();
+  await page.locator(".batch-intake input[type=file]").setInputFiles(files);
+  const row = page.locator(".batch-row").first();
+  await row.getByText(/#007 in the saved number area/).waitFor({ timeout: 35000 });
+  await row.locator("summary").first().click();
+  assert.equal(await row.getByLabel("Card number").inputValue(), "007");
+  assert.equal(await row.getByLabel("Parallel / variant").inputValue(), "");
+  assert.equal(await row.getByLabel("Exact identity and variant reviewed").isChecked(), false);
+  assert.deepEqual(paid, []);
+  await lock.locator("summary").click();
+  await button("Unlock set").click();
+  await lock.getByText("Set lock · Off").click();
+  await lock.getByLabel("Set name").fill("Premier");
+  await lock.getByLabel("Issue year").fill("2024");
+  await lock.getByText("Number area selected").waitFor();
+  await button("Clear number area").click();
+  await button("Lock set").click();
+  await lock.getByText("Set lock · 2024 · Premier", { exact: true }).waitFor();
+});
+
+test("hands-free batch waits for an empty mat, flip, durable save and removal before rearming", async (t) => {
+  const { page, button, home } = await open(t);
+  await installCamera(page, "Camo", "Win32");
+  await home();
+  const calls = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().includes("/api/ai")) calls.push(request.url());
+  });
+  await button("Scan a batch").click();
+  await button("Connect iPhone").click();
+  const paint = (color) => page.evaluate((value) => { window.phoneTest.paper = value; }, color);
+  const clear = () => paint("#216055");
+  const cue = page.locator(".camera-auto-cue");
+  const waitForCue = (text) => cue.filter({ hasText: text }).waitFor();
+  const progress = page.locator(".capture-progress");
+  await button("Start hands-free").click();
+  await waitForCue("Clear the mat");
+  await clear();
+  await waitForCue("Place the front");
+  await paint("white");
+  await waitForCue("Front captured");
+  await page.waitForTimeout(1200);
+  assert.equal(await progress.locator("strong").innerText(), "0 in batch");
+  await button("Pause hands-free").click();
+  await paint("yellow");
+  await page.waitForTimeout(1200);
+  assert.ok(await button("Save front only").isVisible());
+  await page.evaluate(() => {
+    const proto = IDBTransaction.prototype;
+    const original = Object.getOwnPropertyDescriptor(proto, "oncomplete");
+    Object.defineProperty(proto, "oncomplete", {
+      ...original, set(handler) {
+        if (this.mode !== "readwrite" || !this.objectStoreNames.contains("batch_sessions")) {
+          return original.set.call(this, handler);
+        }
+        Object.defineProperty(proto, "oncomplete", original);
+        original.set.call(this, (event) => { window.phoneTest.finishSave = () => handler.call(this, event); });
+      },
+    });
+  });
+  await button("Resume hands-free").click();
+  await page.waitForFunction(() => !!window.phoneTest.finishSave);
+  await progress.getByText(/Saving pair/).waitFor();
+  assert.equal(await progress.locator("strong").innerText(), "0 in batch");
+  await page.evaluate(() => window.phoneTest.finishSave());
+  await waitForCue("Pair saved");
+  assert.equal(await progress.locator("strong").innerText(), "1 in batch");
+  await paint("white");
+  await page.waitForTimeout(1400);
+  assert.equal(await page.getByAltText("Unsaved card front").count(), 0);
+  await clear();
+  await waitForCue("Place the front");
+  await paint("white");
+  await waitForCue("Front captured");
+  await paint("yellow");
+  await progress.getByText("2 in batch").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await button("Stop hands-free").click();
+  await button("Start hands-free").click();
+  await page.evaluate(() => window.phoneTest.track.dispatchEvent(new Event("ended")));
+  await page.getByText(/Camera disconnected/).waitFor();
+  await button("Connect iPhone").click();
+  await button("Start hands-free").waitFor();
+  assert.deepEqual(calls, []);
+});
+
+test("picking list sorts paid cards by location, keeps parcel references and prints without shipping changes", async (t) => {
+  const { page, home, button, tab } = await open(t);
+  const data = {
+    items: [
+      { id: "late", name: "Last slot", storageLocation: "Box 10", number: "012" },
+      { id: "early", name: "First slot", storageLocation: "Box 2" },
+      { id: "missing", name: "Check location" },
+    ],
+    orders: [
+      { id: "parcel", paymentStatus: "paid", itemId: "late", storageLocation: "Box 10", externalOrderId: "A-123", buyerHandle: "PRIVATE-BUYER" },
+      { id: "single", paymentStatus: "paid", itemId: "early", fulfillmentStatus: "label_purchased" },
+      { id: "unpaid", paymentStatus: "pending", itemId: "early" },
+      { id: "sent", paymentStatus: "paid", fulfillmentStatus: "shipped", itemId: "early" },
+    ],
+    sales: [
+      { id: "a", cardId: "late", orderId: "parcel" },
+      { id: "b", cardId: "missing", orderId: "parcel" },
+    ],
+  };
+  for (const [key, json] of Object.entries(data)) await page.route("**/api/" + key, (route) => route.fulfill({ json }));
+  await home();
+  const writes = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && request.url().includes("/api/")) writes.push(request.url());
+  });
+  await page.locator(".pick-list summary").click();
+  const list = page.locator(".pick-list");
+  await list.getByText("Location missing").waitFor();
+  assert.deepEqual(await list.locator(".pick-line > strong").allTextContents(), ["Box 2", "Box 10", "Location missing"]);
+  assert.equal(await list.getByText(/Order A-123/).count(), 2);
+  await list.getByRole("checkbox").first().check();
+  await list.getByText("1 of 3 picked").waitFor();
+  await page.evaluate(() => { window.print = () => { window.didPrint = true; }; });
+  await button("Print picking list").click();
+  assert.equal(await page.evaluate(() => window.didPrint), true);
+  await page.emulateMedia({ media: "print" });
+  await page.locator(".pick-print").waitFor();
+  assert.equal(await page.locator(".seller-stages").isVisible(), false);
+  assert.equal(await page.locator(".pick-print .pick-line").count(), 3);
+  assert.doesNotMatch(await page.locator(".pick-print").innerText(), /PRIVATE-BUYER|unpaid|sent/i);
+  await page.emulateMedia({ media: "screen" });
+  await button("Clear checks").click();
+  await list.getByText("0 of 3 picked").waitFor();
+  await tab("Sales").click();
+  await button(/^orders$/i).click();
+  await list.locator("summary").click();
+  await list.getByText("0 of 3 picked").waitFor();
+  assert.deepEqual(writes, []);
+});
+
+test("paired imports reserve sequential locations, skip inventory and keep edited and removed slots across reload", async (t) => {
+  const { page, url, home, tab, button } = await open(t);
+  await api(url, "items", { id: "in-box", name: "Existing card", storageLocation: "B-002" });
+  await home();
+  await tab("Batch").click();
+  await page.locator(".storage-sequence summary").click();
+  await page.getByLabel("Location prefix").fill("B-");
+  await page.getByLabel("Starting number").fill("1");
+  await button("Enable numbering").click();
+  await page.locator(".storage-sequence summary").getByText(/B-001/).waitFor();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  const upload = page.locator(".batch-intake input[type=file]");
+  const files = Array.from({ length: 4 }, (_, i) => ({
+    name: i + ".png", mimeType: "image/png", buffer: Buffer.from(photo.split(",")[1], "base64"),
+  }));
+  await upload.setInputFiles(files);
+  const rows = page.locator(".batch-row");
+  await rows.nth(1).waitFor();
+  for (const [index, expected] of ["B-001", "B-003"].entries()) {
+    await rows.nth(index).locator("summary").first().click();
+    assert.equal(await rows.nth(index).getByLabel("Storage location", { exact: true }).inputValue(), expected);
+  }
+  await rows.first().getByLabel("Storage location", { exact: true }).fill("Special tray");
+  await page.getByText("Selling defaults and saved presets", { exact: true }).click();
+  await page.getByLabel("Storage location for new cards").fill("Fallback");
+  await button("Apply defaults to selected").click();
+  assert.equal(await rows.first().getByLabel("Storage location", { exact: true }).inputValue(), "Special tray");
+  assert.equal(await rows.nth(1).getByLabel("Storage location", { exact: true }).inputValue(), "B-003");
+  page.once("dialog", (dialog) => dialog.accept());
+  await rows.nth(1).getByText("Remove from batch").click();
+  await rows.nth(1).waitFor({ state: "detached" });
+  await page.getByText("Batch saved on this browser and device", { exact: true }).waitFor();
+  await home();
+  await tab("Batch").click();
+  await page.locator(".storage-sequence summary").getByText(/B-004/).waitFor();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  await upload.setInputFiles(files.slice(0, 2));
+  await rows.nth(1).locator("summary").first().click();
+  assert.equal(await rows.nth(1).getByLabel("Storage location", { exact: true }).inputValue(), "B-004");
+});
+
+test("batch review keeps pricing optional, deduplicates research, and preserves physical copies on hold", async (t) => {
+  const { page, home, tab, button } = await open(t);
+  const searches = [];
+  const headers = { "X-CardVault-Input-Tokens": "1450", "X-CardVault-Output-Tokens": "150" };
+  await page.route("**/api/ai/status", (r) => r.fulfill({ json: { openai: { configured: true }, anthropic: { configured: false } } }));
+  await page.route("**/api/ai/identify", (r) => r.fulfill({ headers, json: rookie }));
+  await page.route("**/api/ai/research", (r) => {
+    searches.push(r.request().postDataJSON());
+    return r.fulfill({ headers, json: { summary: "C$15 sale [1]", sources: [{ title: "Sample sale", url: "https://www.ebay.ca/itm/100" }] } });
+  });
+  await home();
+  await tab("Batch").click();
+  await page.getByRole("checkbox", { name: "Auto-identify new pairs" }).check();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  const upload = page.locator(".batch-intake input[type=file]");
+  const files = ["front", "back"].map((side) => ({
+    name: side + ".png", mimeType: "image/png", buffer: Buffer.from(photo.split(",")[1], "base64"),
+  }));
+  await upload.setInputFiles(files);
+  await page.getByText(/Check base cards together/).click();
+  await page.locator(".stack-base-list input").check();
+  await button("Confirm 1 checked as base").click();
+  const rows = page.locator(".batch-row");
+  await rows.first().locator("summary").first().click();
+  assert.equal(await rows.first().getByLabel("Exact identity and variant reviewed").isChecked(), true);
+  assert.equal(await rows.first().getByLabel("I inspected this condition").isChecked(), false);
+  await upload.setInputFiles(files);
+  await rows.nth(1).getByText(/Reused identical photos/).waitFor();
+  assert.equal(await page.locator(".stack-base-list input").count(), 0);
+  await rows.nth(1).getByRole("button", { name: "Confirm identity" }).click();
+  await rows.nth(1).locator("summary").first().click();
+  await page.getByLabel("Inspected photo-card condition").selectOption("near_mint");
+  await button("Apply inspected condition (2)").click();
+  for (let i = 0; i < 2; i++) {
+    const row = rows.nth(i);
+    await row.getByLabel("Storage location", { exact: true }).fill("A-00" + (i + 1));
+    await row.getByLabel("Estimated postage (CAD)").fill("2");
+    await row.getByLabel("Include in paid search preview").check();
+  }
+  await page.locator(".token-usage summary").click();
+  await button("Use selected count (2)").click();
+  assert.equal(await page.getByLabel("Cards in batch", { exact: true }).inputValue(), "2");
+  await page.getByLabel("Warn at (CAD)").fill("0.01");
+  await page.locator(".token-usage summary").click();
+  await page.getByText(/Price research · 1 eligible/).click();
+  await button("Preview paid searches (1)").click();
+  await page.getByText(/US\$0.01 in search fees plus tokens · Estimated total US\$0.010525/).waitFor();
+  await page.locator(".stack-approval .cost-warning").waitFor();
+  await button("Cancel").click();
+  assert.deepEqual(searches, []);
+  await button("Preview paid searches (1)").click();
+  await button("Run 1 paid search").click();
+  await rows.nth(1).getByRole("link", { name: /Sample sale/ }).waitFor();
+  assert.equal(searches.length, 1);
+  assert.equal(searches[0].card.name, rookie.name);
+  assert.equal(searches[0].card.storageLocation, undefined);
+  assert.equal(await rows.first().getByLabel("Selling price (CAD)").inputValue(), "");
+  await page.locator(".token-usage summary").click();
+  await page.getByText(/Photo IDs · 1,600 tokens/).waitFor();
+  await page.getByText(/Research · 1,600 tokens/).waitFor();
+  await page.getByText(/Estimated OpenAI spending since reset has reached/).waitFor();
+  for (let i = 0; i < 2; i++) {
+    const row = rows.nth(i);
+    await row.getByLabel("Selling price (CAD)").fill("15");
+    await row.getByLabel(/I verified this separate copy/).check();
+  }
+  await page.getByText(/Lots and quantity listings/).click();
+  await button("Hold 2 for quantity listing").click();
+  await button("Export group CSV").waitFor();
+  assert.equal(await button("Save 0 reviewed drafts").isDisabled(), true);
+  await page.getByText(/Batch saved on this browser/).waitFor();
+  await home();
+  await tab("Batch").click();
+  await page.getByText(/Lots and quantity listings/).click();
+  await button("Release group").click();
+  await button("Save 2 reviewed drafts").waitFor();
+  assert.equal(await rows.count(), 2);
+  assert.equal(searches.length, 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test("batch costs stay local, scale with the plan and keep settings separate from recorded usage", async (t) => {
+  const { page, home, tab, button } = await open(t);
+  const paid = [];
+  await page.route("**/api/ai/{identify,research}", (route) => {
+    paid.push(route.request().url());
+    return route.abort();
+  });
+  await home();
+  await page.evaluate(() => localStorage.setItem("cv8_openaiTokenUsage", JSON.stringify({
+    identify: { input: 1500, output: 100, requests: 1 },
+    research: { input: 1000, output: 200, requests: 1 },
+  })));
+  await tab("Batch").click();
+  const summary = page.locator(".token-usage summary");
+  const calc = page.getByRole("region", { name: "Batch cost calculator" });
+  const recorded = page.getByRole("region", { name: "Recorded usage" });
+  const field = (name) => calc.getByLabel(name, { exact: true });
+  const amount = calc.locator(".cost-total strong");
+  await summary.click();
+  assert.match(await recorded.innerText(), /US\$0.0104 · C\$0.01456/);
+  assert.match(await recorded.innerText(), /0 reported \+ 1 assumed/);
+  assert.deepEqual(await calc.locator("tbody tr td:last-child").allTextContents(), ["0.000378", "0.0378", "0.378", "3.78"]);
+  await field("Cards in batch").fill("250");
+  await field("Local matches (%)").fill("100");
+  assert.equal(await amount.innerText(), "C$0.00");
+  await field("Paid searches per 100").fill("4");
+  assert.equal(await amount.innerText(), "C$0.1474");
+  await field("Warn at (CAD)").fill("0.16");
+  await calc.getByRole("status").filter({ hasText: /total since reset/ }).waitFor();
+  await field("Local matches (%)").fill("101");
+  await calc.getByRole("alert").waitFor();
+  assert.equal(await amount.count(), 0);
+  await calc.getByLabel(/Local matches/).fill("80");
+  await button("Edit token estimates & rates").click();
+  await field("CAD per USD").fill("1.5");
+  await field("Searches / 1,000").fill("20");
+  assert.equal(await amount.innerText(), "C$0.3281");
+  await calc.getByRole("checkbox", { name: /Use recorded averages/ }).check();
+  assert.equal(await field("Image tokens per pair").isDisabled(), true);
+  assert.equal(await amount.innerText(), "C$0.318");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await field("Warn at (CAD)").fill("0.03");
+  await summary.click();
+  await page.getByText(/Estimated OpenAI spending since reset has reached/).waitFor();
+  await home();
+  await tab("Scan").click();
+  await summary.click();
+  assert.equal(await amount.innerText(), "C$0.318");
+  await button("Reset token counts").click();
+  assert.match(await summary.innerText(), /0 tokens recorded/);
+  assert.equal(await field("Cards in batch").inputValue(), "250");
+  assert.equal(await amount.innerText(), "C$0.3281");
+  await button("Edit token estimates & rates").click();
+  await button("Restore calculator defaults").click();
+  assert.equal(await amount.innerText(), "C$0.378");
+  assert.deepEqual(paid, []);
+});

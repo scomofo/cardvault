@@ -16,7 +16,7 @@
 
 | Feature | Description |
 |:--------|:------------|
-| **AI Card Recognition** | Snap a photo — Claude identifies the card, set, year, and rarity |
+| **Card identification** | Match card backs to your collection and downloaded checklists. Optionally use OpenAI or Anthropic for unmatched pairs. |
 | **AI Price Lookup** | Search-assisted price estimates; review the source evidence before listing |
 | **AI Grade Prediction** | Photo-based condition suggestions, not professional grading or authentication |
 | **Portfolio Dashboard** | Live portfolio value, P/L tracking, and collection analytics |
@@ -31,7 +31,8 @@
 ```
 Frontend        React 18  +  Vite 6  +  Modern Glass UI
 Backend         Express.js  +  SQLite (better-sqlite3)
-AI              Anthropic Claude (card recognition, pricing, grading)
+Recognition     Local English OCR, OpenAI or Anthropic
+Pricing/grades  Anthropic Claude
 Design          Glassmorphism  |  Cyan-to-violet neon accents  |  30+ SVG icons
 Database        SCCD relational schema (16 tables, 90+ pre-seeded teams)
 ```
@@ -54,7 +55,7 @@ Supports error taxonomy (ERR/COR/UER), parallel tiers, serial numbering (/99, /2
 
 ```bash
 npm install                    # Install dependencies
-cp .env.example .env           # Optionally add ANTHROPIC_API_KEY, or use Settings
+cp .env.example .env           # Optionally add OPENAI_API_KEY or ANTHROPIC_API_KEY, or use Settings
 npm start                      # Server :3001  +  Frontend :3000
 ```
 
@@ -97,6 +98,48 @@ On a Windows x64 PC with Node 22 or later, run `npm ci`, then `npm run win:dev` 
 
 Each computer stores its own unfinished batches. For a hardware check on each system, verify the actual source, readable card text, orientation, front/back pairing, a second card without reopening the camera, recovery after disconnection and the saved pair after reopening Batch.
 
+### Identify a stack with minimal API usage
+
+1. In **More → Settings → Reference checklists**, import a UTF-8 CSV, TSV or JSON array. Choose **Preview checklist** before saving. CardVault accepts up to 50,000 rows and 12 MB per file. A single-set checklist can contain only the player and card number if you enter the set and year in the preview form. Retain leading zeros by keeping card numbers as text.
+2. In **Scan** or **Batch**, select **Local OCR only** for zero API usage during identification. Turn on **Auto-identify new pairs** and capture fronts and backs in order. You can also import paired files in Batch.
+3. Use **Check matches** to review uncertain finishes, conflicting details and unreadable cards. Enter corrections and verify condition on each physical copy. For unresolved cards, you can switch to **OCR then OpenAI** and press **Identify selected**. It skips named cards and existing suggestions. Changing providers turns off automatic sending until you enable it again.
+
+Example checklist
+
+```csv
+Player,Set,Year,Card Number,Type
+Example Player,Example Series,2024,007,sports
+```
+
+Without a set lock, the local English OCR worker loads when there are reference cards. A match needs one unambiguous printed collector code, full name, set and year or season. The worker can miss stylized text, glare, unlabeled numeric codes and backs with several years of statistics. Review every parallel and finish separately. Checklists are searchable on the device that imported them. They stay outside your collection, marketplace listings, sales totals and JSON backups. Keep the original files to import on a second computer. Replacing a file with the same name updates its index.
+
+For optional cloud identification, add an **OpenAI API key** or **Anthropic API key** under **Settings → Card identification**. Keys entered in Settings are stored in the server's SQLite database. Protect the database and its copies. A configured environment key takes precedence at startup. The status display shows only a masked suffix. Saving a key does not test billing or make a model request.
+
+CardVault checks local references and up to 500 recent results for identical photos from the selected provider on this device. A lock always checks the back first. A cloud miss can send one request with reduced copies of the front (640 px long edge) and back (960 px) to the chosen provider. The request has a 400-token output limit, no web search and no automatic paid retries. **ID Only** accepts a single front photo on demand. Keep the batch open while it processes. Leaving the view cancels pending identification without replaying it at startup. Already sent requests can still incur charges.
+
+### Work through a box
+
+1. Open **Batch → Set lock**, pick the checklist or enter the set and year. On a sample back, draw around just the printed number. The device remembers this area by set and year. Keep orientation and framing consistent. Each photo pair keeps the lock it started with. **Retry with current set settings** applies a correction to a failed read. The number and printed name must agree with one reference. Check every finish yourself.
+2. In **Automatic storage locations**, enter a prefix such as `Box A-` and a starting number. New photos get the next free location, such as `Box A-001`. Each browser keeps its own counter. Use separate prefixes across computers to avoid collisions.
+3. Choose **Photograph cards → Start hands-free** with a fixed camera and an empty, plain mat. Leave a contrasting margin around the card. Wait for the flip prompt, show the back, then remove the card after the save. If glare or similar artwork confuses detection, use the manual shutter. Review photos before listing.
+4. **Exceptions** brings uncertain identities, missing photos, similar copies, special editions, failed actions and potentially valuable cards together. **Check base cards together** lets you inspect and confirm straightforward matches individually in a grid. Condition remains a separate inspection.
+5. Enter postage, packaging, buyer shipping and asking prices. The adjustable C$5 target is the amount you aim to keep on a single after those costs and marketplace fees. It is a sorting preference. The separate C$50 value threshold flags cards for closer review. A card's own minimum proceeds can block its draft.
+6. **Selling plan** suggests player, team or bulk groups for low returns. Comparable base copies can share a quantity suggestion after separate review. Hold a group to keep the cards out of individual drafts. You can export each group's CSV or release it. Grouping preserves each copy and its photos. Combined listings require separate creation.
+7. After a sale, use the **Picking list** on Home or in Sales to pull paid, unshipped cards by location. The printed list keeps order references. Checking a row never marks an order shipped.
+
+### Control OpenAI usage
+
+Expand **OpenAI · Batch cost calculator** in **Batch** or **Scan**. You can plan a batch offline without an API key. The calculator never submits cards or changes identification settings.
+
+- **Plan a batch** shows estimated USD and CAD for one card, 100, 1,000, 10,000 and your chosen count. **Use selected count** copies the number of selected unfinished cards. Set **Local matches** to the percentage covered by free OCR, checklists or reused results. For local-only identification, set it to 100%. Paid searches per 100 cards are independent of identification. Count unique version and condition combinations after excluding prior-sale matches. Fractional counts represent averages.
+- **Edit token estimates & rates** adjusts the expected tokens for both high-detail images together, prompt, output and sales research including search results. The initial 1,200 image tokens and C$1.40 per US$1 are planning assumptions. With no local matches or searches, the default model projects US$0.27 for 1,000 cards. **Use recorded averages per request** replaces the token estimates separately for each activity as samples arrive. The plan still prices one web search per paid lookup.
+- **Recorded on this device** shows reported tokens since reset, including errors with usage data. The cost estimate uses current calculator rates, counts reported cache reads and writes within input, and assumes ordinary pricing for missing cache details. Each research response without search counts adds one assumed search. Other devices, unreported usage, Anthropic, taxes and exchange fees are excluded. Check your OpenAI bill for actual charges.
+- **Warn at (CAD)** defaults to C$5 since reset. It flags recorded estimates and projections that reach this amount, including the paid search preview. For **Identify selected**, the warning assumes every eligible photo needs OpenAI. Warnings never stop requests. Set zero to disable them. **Reset token counts** preserves calculator preferences on this device.
+
+The calculator uses [GPT-6 Luna standard rates](https://developers.openai.com/api/docs/models/gpt-6-luna), [30-minute cache writes](https://developers.openai.com/api/docs/guides/prompt-caching) and [web search fees](https://developers.openai.com/api/docs/pricing) checked December 22, 2026. CardVault sends individual Responses requests, so the Batch API discount does not apply.
+
+For an optional check, confirm the version and inspected condition. Open **Price research** in Batch to review the selected cards. Flag an ordinary card from its details or choose a high-value or unusual unpriced copy without a previous matching sale. Matching versions in the same condition share research. **Preview paid searches** shows how many requests will be sent, including selected cards under other filters. The limit defaults to five per approval and can be set from one to ten. Each approved request uses text fields only, allows one web search and caps output at 500 tokens. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing) for search and token charges. Research never fills an asking price. Inspect the linked sources before relying on a reported sale. You can also open sold listings on eBay Canada manually. The separate Anthropic photo pricing and grading actions have their own charges.
+
 ### Optional separate iPhone browser session
 
 - Run the app on the MacBook Air with `HOST=0.0.0.0` so Vite and Express are reachable over your local network.
@@ -138,7 +181,11 @@ mkcert -key-file certs/cardvault-key.pem -cert-file certs/cardvault-cert.pem loc
 | `CRUD /api/gradings` | Grading submissions |
 | `GET/POST /api/ref/*` | Reference data (leagues, sets, players, parallels) |
 | `POST /api/migrate` | Import localStorage data to SQLite |
-| `POST /api/ai` | Claude AI proxy |
+| `GET /api/ai/status` | Masked provider status |
+| `POST /api/ai/key` | Save an OpenAI or Anthropic key under protected configuration |
+| `POST /api/ai/identify` | Identify a front and optional back with the selected provider |
+| `POST /api/ai/research` | Check completed sales using approved text fields and one OpenAI web search |
+| `POST /api/ai` | Anthropic pricing and grading proxy |
 
 ### All Features
 

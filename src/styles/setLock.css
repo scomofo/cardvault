@@ -1,0 +1,14 @@
+.set-lock.card { padding: 0 16px; margin-bottom: 12px; min-width: 0; }
+.set-lock summary { padding: 12px 0; font-weight: 700; font-size: .9rem; cursor: pointer; overflow-wrap: anywhere; }
+.set-lock-editor { display: grid; gap: 10px; padding-bottom: 14px; font-size: .85rem; }
+.set-lock-editor p { color: var(--tx2); margin: 0; line-height: 1.5; }
+.set-lock-editor p[role=alert] { color: var(--red); }
+.set-lock-editor label { min-width: 0; font-weight: 600; }
+.set-lock-editor .inp { width: 100%; min-width: 0; margin-top: 5px; }
+.set-lock-fields { display: grid; gap: 10px; grid-template-columns: minmax(0, 2fr) minmax(90px, 1fr); }
+.set-lock-upload { position: relative; justify-self: start; overflow: hidden; }
+.set-lock-upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.set-lock-upload:focus-within { outline: 2px solid var(--acc-solid); }
+.number-area { position: relative; justify-self: start; max-width: 100%; cursor: crosshair; touch-action: none; user-select: none; }
+.number-area img { display: block; max-width: 100%; max-height: 420px; pointer-events: none; }
+.number-area span { position: absolute; pointer-events: none; outline: 2px solid #1cccb0; box-shadow: 0 0 0 3px #06221d; background: #1cccb030; }

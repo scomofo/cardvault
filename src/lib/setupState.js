@@ -4,8 +4,8 @@
 export const SETUP_STEPS = [
   {
     key: "ai",
-    title: "Connect Claude AI",
-    description: "Powers card recognition, price lookups, and grade prediction",
+    title: "Connect card identification",
+    description: "Use OpenAI or Anthropic to read your card photos",
   },
   {
     key: "ebay",

@@ -1,0 +1,27 @@
+.stack-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.stack-settings .storage-sequence { padding: 0 16px; font-size: .9rem; min-width: 0; }
+.stack-settings .storage-sequence[open] { padding-bottom: 16px; }
+.stack-plan header, .stack-group > div:first-child, .stack-advice > div:first-child { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 14px; }
+.stack-plan header { padding-bottom: 12px; }
+.stack-plan h2 { margin: 0; }
+.stack-plan, .stack-advice { font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+.stack-plan header span, .stack-group span, .stack-advice p { color: var(--tx2); }
+.stack-section { border-top: 1px solid var(--brd); }
+.stack-section[open] { padding-bottom: 16px; }
+.stack-group, .stack-approval { padding: 14px; border-radius: var(--radius); background: var(--s2); margin-top: 10px; }
+.stack-plan li { margin: 5px 0; }
+.stack-plan ul, .stack-plan ol { padding-left: 20px; max-height: 220px; overflow: auto; }
+.stack-plan a, .stack-pricing a, .stack-results a, .stack-advice strong, .batch-row-name .stack-location { color: var(--acc2); }
+.stack-base-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 335px), 1fr)); margin: 14px 0; }
+.stack-base-list label { display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; background: var(--s2); padding: 12px; gap: 10px; border-radius: var(--radius); cursor: pointer; }
+.stack-base-list label:has(:checked) { outline: 2px solid var(--acc2); }
+.stack-base-list .batch-photo { height: 175px; width: 100%; min-width: 0; }
+.stack-base-list label > span:last-child { grid-column: 2 / -1; display: grid; gap: 3px; }
+.stack-advice { border-left: 3px solid var(--acc-brd); margin: 12px 0; padding-left: 12px; }
+.stack-advice span { color: var(--orange); }
+.stack-advice p, .stack-advice label, .stack-results { margin: 7px 0; }
+.stack-results p { white-space: pre-line; }
+.stack-pricing { font-size: .875rem; }
+@media (max-width: 650px) {
+  .stack-settings { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

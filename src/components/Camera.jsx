@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { IconCamera, IconUpload, IconRefresh, IconX } from "./Icons";
 import { useCameraCapture } from "../hooks/useCameraCapture";
+import { useHandsFreeCapture } from "../hooks/useHandsFreeCapture";
 import { shouldCaptureKey } from "../lib/cameraCapture";
 import { frameGeometry } from "../lib/cameraFraming";
 import CameraControls from "./scan/CameraControls";
@@ -17,6 +18,11 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
   const camera = useCameraCapture({ onCapture: captureWithCheck, continuous, disabled });
   const panelRef = useRef(null);
   const blocked = camera.busy || camera.starting || disabled;
+  const handsFree = useHandsFreeCapture(camera, side, blocked);
+  const manualSnap = () => {
+    handsFree.stop();
+    camera.snap();
+  };
   const [videoSize, setVideoSize] = useState({ width: 16, height: 9 });
   const frame = frameGeometry(videoSize.width, videoSize.height, camera.framing);
   const ratio = frame.width / frame.height;
@@ -64,7 +70,7 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
         if (capture || (event.target === panelRef.current && (event.code === "Space" || event.key === " "))) {
           event.preventDefault();
         }
-        if (capture) camera.snap();
+        if (capture) manualSnap();
       }}
       style={{ flex: "1 1 140px", minWidth: 120, textAlign: "center", padding: 10, borderRadius: "var(--radius-lg)", border: "2px solid var(--brd)", background: "var(--s1)" }}
     >
@@ -83,7 +89,7 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
       <div className="flex gap-8 mb-8 items-center flex-wrap">
         <label className="text-xs" style={{ flex: 1, minWidth: 150 }}>
           Camera
-          <select className="inp" aria-label="Capture camera" value={camera.deviceId} disabled={blocked} style={{ width: "100%" }} onChange={(event) => {
+          <select className="inp" aria-label="Capture camera" value={camera.deviceId} disabled={blocked || handsFree.active} style={{ width: "100%" }} onChange={(event) => {
             const selected = event.target.value;
             camera.setDeviceId(selected);
             if (camera.live) start(selected);
@@ -115,7 +121,30 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
       <canvas ref={camera.canvasRef} style={{ display: "none" }} />
       {camera.live && (
         <>
-          {batchStatus}
+          {typeof batchStatus === "function" ? batchStatus(handsFree.active) : batchStatus}
+          {continuous && <div className={"camera-auto" + (handsFree.active ? " is-on" : "")}>
+            {handsFree.active ? <>
+              <div role="status" aria-live="polite" className="camera-auto-cue">
+                {handsFree.paused ? "Hands-free paused" : handsFree.cue}
+              </div>
+              <div className="flex gap-8 justify-center flex-wrap">
+                <button type="button" className="btn btn-outline btn-sm" disabled={blocked}
+                  onClick={handsFree.paused ? handsFree.resume : handsFree.pause}>
+                  {handsFree.paused ? "Resume" : "Pause"} hands-free
+                </button>
+                {side === "front" && <button type="button" className="btn btn-ghost btn-sm" disabled={blocked}
+                  onClick={handsFree.start}>Recalibrate</button>}
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => handsFree.stop()}>Stop hands-free</button>
+              </div>
+            </> : <>
+              {handsFree.cue && <div role="status">{handsFree.cue}</div>}
+              {side === "front" && <>
+                <button type="button" className="btn btn-outline btn-sm" disabled={blocked || !camera.ready}
+                  onClick={handsFree.start}>Start hands-free</button>
+                <p>Clear the mat first. Use a fixed camera and a plain, contrasting background.</p>
+              </>}
+            </>}
+          </div>}
           <div className="text-xs mt-6" role="status">
             {camera.settings.label || "Connected camera"}
             {camera.settings.width && camera.settings.height ? " · Preview " + camera.settings.width + " × " + camera.settings.height : ""}
@@ -127,14 +156,14 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
           <div className="flex gap-8 justify-center mt-8 flex-wrap">
             <button className="btn btn-primary" disabled={blocked || !camera.ready} aria-keyshortcuts="Space"
               onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }}
-              onClick={() => { camera.snap(); panelRef.current?.focus(); }}>
+              onClick={() => { manualSnap(); panelRef.current?.focus(); }}>
               <IconCamera size={16} /> {camera.busy ? "Capturing…" : "Capture " + side + " · Space"}
             </button>
             <button className="btn btn-ghost btn-sm" onClick={camera.stop} disabled={camera.busy} aria-label="Stop camera"><IconX size={14} /> Disconnect</button>
           </div>
           {!camera.ready && <p className="text-xs mt-6">Waiting for live video. Check that the iPhone camera is connected and not paused.</p>}
-          <p className="text-xs text-dim mt-6">Click the preview, then press Space for each photo.</p>
-          <CameraControls camera={camera} blocked={blocked} />
+          <p className="text-xs text-dim mt-6">{handsFree.active ? "Space or Upload switches to manual capture." : "Click the preview, then press Space for each photo."}</p>
+          <CameraControls camera={camera} blocked={blocked || handsFree.active} />
         </>
       )}
       {!camera.live && (
@@ -145,7 +174,8 @@ export default function Camera({ side, image, onCapture, onRetake, compact, cont
       {!camera.supported && <p className="text-xs text-dim mt-6">Live camera needs HTTPS or localhost. Upload can use the iPhone camera instead.</p>}
       <label className="btn btn-outline btn-sm mt-8" style={{ cursor: blocked ? "default" : "pointer", opacity: blocked ? 0.5 : 1 }}>
         <IconUpload size={14} /> Upload {side}
-        <input type="file" accept="image/*" capture="environment" disabled={blocked} onChange={(event) => {
+        <input type="file" accept="image/*" capture="environment" disabled={blocked} onClick={() => handsFree.stop()} onChange={(event) => {
+          handsFree.stop();
           camera.upload(event.target.files?.[0]);
           event.target.value = "";
           panelRef.current?.focus();

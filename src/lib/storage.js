@@ -1,6 +1,8 @@
 // IndexedDB wrapper for images and unfinished batches; localStorage for structured data
 const DB_NAME = "cardvault";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
+const LISTS = "reference_lists", CODES = "reference_codes";
+const MATCH_STORE = "photo_matches";
 const IMG_STORE = "images";
 const SESSION_STORE = "batch_sessions";
 
@@ -12,10 +14,18 @@ function openDB() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      if (!db.objectStoreNames.contains(LISTS)) db.createObjectStore(LISTS, { keyPath: "name" });
+      if (!db.objectStoreNames.contains(CODES)) {
+        db.createObjectStore(CODES, { keyPath: ["name", "code"] }).createIndex("code", "code");
+      }
+      if (!db.objectStoreNames.contains(MATCH_STORE)) db.createObjectStore(MATCH_STORE).createIndex("savedAt", "savedAt");
       if (!db.objectStoreNames.contains(IMG_STORE)) db.createObjectStore(IMG_STORE);
       if (!db.objectStoreNames.contains(SESSION_STORE)) db.createObjectStore(SESSION_STORE);
     };
+    let blocked = false;
+    req.onblocked = () => { blocked = true; dbPromise = null; reject(new Error("Close other CardVault tabs and reload to update photo storage.")); };
     req.onsuccess = () => {
+      if (blocked) { req.result.close(); return; }
       req.result.onversionchange = () => { req.result.close(); dbPromise = null; };
       resolve(req.result);
     };
@@ -96,10 +106,118 @@ export async function cleanupOrphanedImages(validIds) {
   });
 }
 
+// Checklists are local reference data, separate from inventory and backups.
+// Read only the rows for a printed number instead of loading whole files per scan.
+export async function listChecklists() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(LISTS).objectStore(LISTS).getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+// Older checklist imports do not have set metadata. Page through their index
+// only when the set picker is opened, keeping at most one page of rows here.
+export async function checklistSets() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const sets = new Map();
+    const tx = db.transaction(CODES);
+    const store = tx.objectStore(CODES);
+    tx.onabort = () => reject(tx.error || new Error("Could not read checklist sets."));
+    tx.oncomplete = () => resolve([...sets.values()].sort((a, b) => b.year.localeCompare(a.year) || a.set.localeCompare(b.set)));
+    function page(after) {
+      const request = store.getAll(after, 500);
+      request.onsuccess = () => {
+        const rows = request.result;
+        for (const row of rows) {
+          for (const { set, year } of row.cards) {
+            if (set && year) sets.set(JSON.stringify([set.toLowerCase(), year]), { set, year: String(year) });
+          }
+        }
+        const last = rows.at(-1);
+        if (rows.length === 500) page(IDBKeyRange.lowerBound([last.name, last.code], true));
+      };
+    }
+    page();
+  });
+}
+
+export async function checklistMatches(code) {
+  if (!code) return [];
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(CODES).objectStore(CODES).index("code").getAll(code);
+    request.onsuccess = () => resolve(request.result.flatMap((group) =>
+      group.cards.map((card) => ({ ...card, checklist: group.name }))));
+    request.onerror = () => reject(request.error);
+  });
+}
+
+// A replacement and its index commit together. Pass null to remove the file.
+export async function writeChecklist(name, byCode) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([LISTS, CODES], "readwrite");
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error || new Error("Could not update the reference list."));
+    try {
+      const codes = tx.objectStore(CODES), lists = tx.objectStore(LISTS);
+      codes.delete(IDBKeyRange.bound([name], [name, []]));
+      if (!byCode) { lists.delete(name); return; }
+      let count = 0;
+      for (const [code, cards] of byCode) {
+        count += cards.length;
+        codes.put({ name, code, cards });
+      }
+      if (!count) throw new Error("No usable references.");
+      lists.put({ name, count });
+    } catch (error) {
+      tx.abort();
+      reject(error);
+    }
+  });
+}
+
+// Store only a fingerprint and its suggested fields. Never duplicate photo data.
+export async function readPhotoMatch(key) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(MATCH_STORE).objectStore(MATCH_STORE).get(key);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result?.suggestion);
+  });
+}
+
+export async function savePhotoMatch(key, suggestion) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(MATCH_STORE, "readwrite");
+    const store = tx.objectStore(MATCH_STORE);
+    store.put({ savedAt: Date.now(), suggestion }, key);
+    const count = store.count();
+    count.onsuccess = () => {
+      let excess = count.result - 500;
+      if (excess <= 0) return;
+      const oldest = store.index("savedAt").openKeyCursor();
+      oldest.onsuccess = () => {
+        const cursor = oldest.result;
+        if (cursor && excess-- > 0) { store.delete(cursor.primaryKey); cursor.continue(); }
+      };
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 export async function clearAllImages() {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([IMG_STORE, SESSION_STORE], "readwrite");
+    const tx = db.transaction([IMG_STORE, SESSION_STORE, MATCH_STORE, LISTS, CODES], "readwrite");
+    tx.objectStore(LISTS).clear();
+    tx.objectStore(CODES).clear();
+    tx.objectStore(MATCH_STORE).clear();
     tx.objectStore(IMG_STORE).clear();
     tx.objectStore(SESSION_STORE).clear();
     tx.oncomplete = () => resolve();

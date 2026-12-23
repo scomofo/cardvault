@@ -12,15 +12,18 @@ function getStoredProxyToken() {
   }
 }
 
-async function request(path, options = {}) {
-  const { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, responseType = "json" } = options;
-  const headers = { "Content-Type": "application/json" };
+export function getAuthToken() {
   // Session auth (seller_password deployments) and the proxy token
   // (PROXY_TOKEN API-only deployments) share the Authorization header.
   // PROXY_TOKEN is blank when using the built-in UI, so the session token
   // takes precedence; fall back to the stored proxy token when no session.
-  const sessionToken = getToken();
-  const authToken = sessionToken || getStoredProxyToken();
+  return getToken() || getStoredProxyToken();
+}
+
+async function request(path, options = {}) {
+  const { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, responseType = "json" } = options;
+  const headers = { "Content-Type": "application/json" };
+  const authToken = getAuthToken();
   if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
   const opts = {
     method,
@@ -266,7 +269,7 @@ export const purchasesAPI = {
 // Settings
 export const settingsAPI = {
   aiStatus: () => request("/ai/status"),
-  saveAiKey: (key) => request("/ai/key", { method: "POST", body: { key } }),
+  saveAiKey: (key, provider = "anthropic") => request("/ai/key", { method: "POST", body: { key, provider } }),
   ebayStatus: () => request("/ebay/status"),
   saveEbayCredentials: (data) => request("/ebay/credentials", { method: "POST", body: data }),
   setEbayEnvironment: (sandbox) => request("/ebay/environment", { method: "POST", body: { sandbox } }),

@@ -1,0 +1,9 @@
+.storage-sequence summary span { margin-left: .5rem; color: var(--acc2); overflow-wrap: anywhere; }
+.storage-sequence .batch-help { margin: 0; }
+.sequence-inputs { display: grid; grid-template-columns: minmax(0, 2fr) minmax(120px, 1fr); gap: 14px; }
+.sequence-preview { padding: 12px; border-radius: var(--radius); background: var(--s2); overflow-wrap: anywhere; }
+.sequence-preview strong { color: var(--acc2); margin-left: .5rem; }
+@media (max-width: 460px) {
+  .sequence-inputs { grid-template-columns: 1fr; }
+  .storage-sequence summary span { display: block; margin: 4px 0 0; }
+}

@@ -8,10 +8,11 @@ import SyncStatus from "./components/SyncStatus";
 import LandingView from "./components/LandingView.jsx";
 import { fetchMe, logout, clearToken } from "./lib/authApi.js";
 import DashboardView from "./components/DashboardView";
-import ScanView from "./components/ScanView";
+import { AutoIdentifyProvider } from "./components/AutoIdentify";
 import CatalogView from "./components/CatalogView";
 import SalesFlow from "./components/SalesFlow";
 
+const ScanView = lazy(() => import("./components/ScanView"));
 const BatchView = lazy(() => import("./components/BatchView"));
 const BatchSellView = lazy(() => import("./components/BatchSellView"));
 const SetsView = lazy(() => import("./components/SetsView"));
@@ -237,6 +238,7 @@ function AppContent({ authState, onSignedOut }) {
             error state into an unrelated view, and the header/nav above stay
             usable so the user can navigate away from the broken one. */}
         <ErrorBoundary key={view} fullScreen={false}>
+          <AutoIdentifyProvider active={view === "sell" || view === "scan" || (view === "tools" && toolsTab === "batch")}>
           <Suspense fallback={<div className="flex justify-center mt-20"><Spinner size={28} /></div>}>
             {view === "dashboard" && <DashboardView onNavigate={handleNavigate} />}
             {view === "sell" && <BatchSellView onNavigate={handleNavigate} startCapture={pendingFocus?.type === "batch_capture"} />}
@@ -272,6 +274,7 @@ function AppContent({ authState, onSignedOut }) {
             {view === "more" && <MoreView onNavigate={handleNavigate} />}
             {view === "settings" && <Settings />}
           </Suspense>
+          </AutoIdentifyProvider>
         </ErrorBoundary>
       </main>
 

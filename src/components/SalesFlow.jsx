@@ -13,6 +13,7 @@ import { IconPlus, IconBell, IconUpload, IconRefresh, Spinner } from "./Icons";
 import EbayExport from "./EbayExport";
 import ActiveListingCard from "./ActiveListingCard";
 import OrderShippingActions from "./OrderShippingActions";
+import PickingList from "./PickingList";
 import { summarizeShippingOutcome } from "../lib/shippingOutcome";
 import { orderContents, proposedListingPrice } from "../lib/sellerWorkflow";
 import { buildDraftContent } from "../lib/listingContent";
@@ -872,6 +873,8 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
 
       {tab === "orders" && (
         <>
+          <PickingList orders={orders} sales={sales} catalog={catalog}
+            stale={!useServer || failedReads.some((key) => ["orders", "sales", "catalog"].includes(key))} />
           {orders.length === 0 ? (
             <div className="card empty-state" style={{ padding: 32 }}>
               <div className="empty-desc">No orders yet &mdash; mark a listing sold or sync a marketplace sale to create shipping work</div>

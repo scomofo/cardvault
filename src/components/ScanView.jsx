@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import ScanCaptureStep from "./scan/ScanCaptureStep";
+import ScanCaptureStep, { ScanSuggestion } from "./scan/ScanCaptureStep";
 import ScanDetailsStep from "./scan/ScanDetailsStep";
 import ScanIdentifyStep from "./scan/ScanIdentifyStep";
 import ScanListingStep from "./scan/ScanListingStep";
@@ -81,12 +81,14 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
 
   useEffect(() => {
     if (!pendingImage) return;
+    // A newly opened file must never be paired with the previous card's back.
+    actions.captureBackImg(null);
     actions.captureFrontImg(pendingImage);
     actions.setStep?.(0);
     onPendingImageConsumed?.();
   }, [pendingImage, actions, onPendingImageConsumed]);
 
-  const { setCard, setListing, setShowCvOverlay, setShowGrading, setStep } = actions;
+  const { setListing, setShowCvOverlay, setShowGrading, setStep } = actions;
   const {
     backImg,
     card,
@@ -155,6 +157,12 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
 
       {step === 0 && (
         <ScanCaptureStep
+          onNavigate={onNavigate}
+          autoResult={state.autoResult}
+          canPrice={state.anthropicAvailable}
+          canIdentify={state.available && !state.identified}
+          onApplySuggestion={actions.applySuggestion}
+          onDismissSuggestion={actions.dismissSuggestion}
           backImg={backImg}
           card={card}
           cvAnalyzing={cvAnalyzing}
@@ -167,18 +175,20 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
           onFrontRetake={() => actions.captureFrontImg(null)}
           onManualEntry={() => setStep(2)}
           onNext={() => setStep(1)}
-          onRecognize={async () => {
-            await actions.doRecognize();
-            setStep(1);
-          }}
+          onRecognize={actions.doRecognize}
           onVisualSearch={actions.doVisualSearch}
           visualSearching={visualSearching}
           recognizing={recognizing}
         />
       )}
 
+      {step === 1 && state.autoResult?.suggestion && (
+        <ScanSuggestion result={state.autoResult} onApply={actions.applySuggestion} onDismiss={actions.dismissSuggestion} />
+      )}
       {step === 1 && (
         <ScanIdentifyStep
+          canPrice={state.anthropicAvailable}
+          canIdentify={state.available && !state.identified && !state.autoResult?.suggestion}
           backImg={backImg}
           cvResult={cvResult}
           frontImg={frontImg}
@@ -204,12 +214,8 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
           card={card}
           cvResult={cvResult}
           gradingData={gradingData}
-          onCardChange={(key, value) =>
-            setCard((previous) => ({ ...previous, [key]: value }))
-          }
-          onCostBasisChange={(value) =>
-            setCard((previous) => ({ ...previous, costBasis: value }))
-          }
+          onCardChange={actions.editCard}
+          onCostBasisChange={(value) => actions.editCard("costBasis", value)}
           onCreateListing={actions.prepareListing}
           onSave={async () => {
             await actions.saveCard();
