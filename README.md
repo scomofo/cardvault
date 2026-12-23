@@ -51,6 +51,10 @@ Supports error taxonomy (ERR/COR/UER), parallel tiers, serial numbering (/99, /2
 
 ---
 
+### One private collection on Windows, Mac and iPhone
+
+Pick one computer to stay awake and use [the private hosting guide](docs/Private-Hosting.md). Run `npm run host` there after setup. Open the same private HTTPS address in every browser. Saved cards and uploaded photos are shared after refresh. Finish each unsaved batch on the device where you started it.
+
 ### Quick Start
 
 ```bash
