@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useBatchDraft } from "../hooks/useBatchDraft";
 import { CONDITIONS } from "../lib/constants";
 import { conditionLabel } from "../lib/batchDraft";
+import BatchPerformance from "./batch/BatchPerformance";
 import TokenUsage from "./TokenUsage";
 import StackPlanPanel from "./batch/StackPlanPanel";
 import SetLock from "./SetLock";
@@ -59,6 +60,7 @@ export default function BatchSellView({ onNavigate, startCapture = false }) {
       <StorageSequencePanel actions={actions} disabled={disabled} />
     </div>
     <AutoIdentify onNavigate={onNavigate} />
+    {!capture && <BatchPerformance entries={entries} jobs={recognition.jobs} />}
     <TokenUsage warningOnly={capture} selected={actions.plan.selected.length}
       identifyCount={!capture && actions.auto.provider === "openai" ? identifyCount : 0} />
     {recognition.paused && <p className="batch-warning" role="alert">Identification paused. {recognition.paused} Use Identify selected to resume.</p>}

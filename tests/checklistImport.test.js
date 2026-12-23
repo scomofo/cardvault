@@ -5,27 +5,68 @@ import { matchPrintedCard } from "../src/lib/ocrMatch.js";
 
 const defaults = { set: "Premier", year: "2024" };
 
-test("single-set CSV applies defaults, preserves printed numbers and excludes seller and variant details", () => {
+test("single-set CSV keeps distinct checklist variants and printed numbers but excludes seller details", () => {
   const source = [
     "\uFEFFPlayer,Card Number,Parallel,Rarity,Condition,Price,Notes",
     'Olivia Lake,215,Gold,Rare,NM,50,"Private, note"',
     "Test Rookie,#007,Blue,Common,MT,14,Not a reference field",
-    "test rookie,007,Green,Common,MT,40,Duplicate",
+    "Test Rookie,007,Green,Common,MT,40,Another variant",
+    "test rookie,007,green,Common,MT,90,Duplicate",
     "Test Rookie,7,Red,Common,MT,40,Distinct code",
   ].join("\r\n");
   const result = parseChecklist(source, defaults);
   assert.deepEqual(result, {
     cards: [
-      { name: "Olivia Lake", ...defaults, number: "215", type: "other" },
-      { name: "Test Rookie", ...defaults, number: "007", type: "other" },
-      { name: "Test Rookie", ...defaults, number: "7", type: "other" },
+      { name: "Olivia Lake", ...defaults, number: "215", type: "other", variant: "Gold" },
+      { name: "Test Rookie", ...defaults, number: "007", type: "other", variant: "Blue" },
+      { name: "Test Rookie", ...defaults, number: "007", type: "other", variant: "Green" },
+      { name: "Test Rookie", ...defaults, number: "7", type: "other", variant: "Red" },
     ],
     duplicates: 1, skipped: 0,
   });
   const match = matchPrintedCard("Test Rookie\n2024 Premier\n#007", result.cards);
   assert.equal(match.number, "007");
   assert.equal(match.parallel, "");
+  assert.equal(match.variantStatus, "unclear");
   assert.equal(match.local, true);
+});
+
+test("Project70 CSV keeps artwork and checklist notes distinct from the issue year and inventory", () => {
+  const { cards, duplicates } = parseChecklist([
+    "Card Number,Player,Set,Year,Type,Design Year,Artist,Team,Note",
+    '007,Example Player,Topps Project70,2021,sports,1987,"Artist, One",Example Team,Horizontal',
+    '007,Example Player,Topps Project70,2021,sports,1987,"Artist, One",Example Team,/99 Chase',
+    "007,Example Player,Topps Project70,2021,sports,1987,Artist Two,Example Team,Horizontal",
+    "007,Example Player,Topps Project70,2021,sports,1952,Artist Two,Example Team,Horizontal",
+    "007,Example Player,Topps Project70,2021,sports,1952,Artist Two,Other Team,Horizontal",
+  ].join("\n"));
+  const card = { name: "Example Player", set: "Topps Project70", year: "2021", number: "007", type: "sports" };
+  assert.equal(duplicates, 1);
+  assert.deepEqual(cards, [
+    { ...card, designYear: "1987", artist: "Artist, One", note: "Horizontal" },
+    { ...card, designYear: "1987", artist: "Artist, One", note: "/99 Chase" },
+    { ...card, designYear: "1987", artist: "Artist Two", note: "Horizontal" },
+    { ...card, designYear: "1952", artist: "Artist Two", note: "Horizontal" },
+  ]);
+  const withDefault = parseChecklist("Name,#,Design Year\nExample Player,007,1987", defaults);
+  assert.equal(withDefault.cards[0].year, defaults.year);
+  assert.throws(() => parseChecklist("Name,#,Set,Design Year\nExample Player,007,Premier,1987"), /set and year/);
+});
+
+test("TSV and JSON accept optional reference aliases and omit unsafe metadata", () => {
+  const base = { name: "Example Player", ...defaults, number: "002", type: "other" };
+  const tsv = "Name\t#\tArtist Name\tDesign Year\tFinish\tReference Note\nExample Player\t002\tArtist One\t1952\tFoil\tHorizontal";
+  assert.deepEqual(parseChecklist(tsv, defaults).cards, [
+    { ...base, artist: "Artist One", designYear: "1952", variant: "Foil", note: "Horizontal" },
+  ]);
+  const json = JSON.stringify([
+    { ...base, artist: "Artist One", design_year: 1952, variant: "Gold", note: "  /99   Chase  " },
+    { ...base, artist: "=FORMULA()", designYear: "invalid", parallel: ["Gold"], note: "https://example.org" },
+  ]);
+  assert.deepEqual(parseChecklist(json).cards, [
+    { ...base, artist: "Artist One", designYear: "1952", variant: "Gold", note: "/99 Chase" },
+    base,
+  ]);
 });
 
 test("quoted CSV, embedded quotes, line breaks and missing fields use the correct columns", () => {
@@ -85,6 +126,7 @@ test("malformed, ambiguous and unusable files give import errors", () => {
     ["Player,Number\nPlayer,007", /set and year/i],
     ["Player,Price\nPlayer,5", /card number/i],
     ["Player,No.,Card #\nPlayer,1,2", /multiple columns.*number/i],
+    ["Player,No.,Variant,Finish\nPlayer,1,Blue,Foil", /multiple columns.*variant/i],
     ['[{"name":"X","player":"Y","number":"1"}]', /multiple columns.*name/i],
     ['{"cards":[]}', /array of card objects/i],
     ['[{"name":"Player"', /malformed/i],

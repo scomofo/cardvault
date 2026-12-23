@@ -139,3 +139,35 @@ test("local and cached results do not consume provider quota", async () => {
   assert.equal(queue.getSnapshot().pending, 0);
   assert.equal(rows()[2].card.name, "Remote");
 });
+
+test("queue records the latest read, original mode and local reference details without updating the sale", async () => {
+  let time = 1000;
+  const { queue, rows, update } = await setup([photo("a"), photo("b"), photo("c")], {
+    now: () => time,
+    identify: async (front) => {
+      time += 35;
+      if (front === "frontb") throw new Error("No match");
+      return { ...example("Local player"), local: front === "fronta", referenceDetails: [{ artist: "Painter", variant: "Foil" }],
+        referenceDetailsTruncated: true, checklist: "Set.csv", variantStatus: "unclear" };
+    },
+  });
+  for (const item of rows()) {
+    queue.add([item], "openai");
+    await nextTurn();
+  }
+  for (const entry of rows()) {
+    assert.equal(entry.identification.durationMs, 35);
+    assert.equal(entry.identification.requestedProvider, "openai");
+    assert.equal(entry.identityConfirmed, false);
+    assert.equal(entry.card.parallel, "");
+    assert.equal(entry.card.artist, undefined);
+    assert.equal(entry.price, "");
+  }
+  assert.equal(rows()[1].identification.status, "failed");
+  assert.equal(rows()[2].identification.referenceDetails, undefined);
+  await update((entry) => editIdentityField(entry, "team", "Edited"));
+  assert.deepEqual(rows()[0].identification.referenceDetails, [{ artist: "Painter", variant: "Foil" }]);
+  assert.equal(rows()[0].identification.referenceDetailsTruncated, true);
+  await update((entry) => replaceEntryPhoto(entry, "front", "new"));
+  assert.equal(rows()[0].identification, null);
+});

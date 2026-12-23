@@ -112,7 +112,10 @@ function analyze(entry, index, rules, feeRate, pending) {
     entry.price, value, copyCount, ...copies.map((copy) => copy.id), high, special, entry.identityConfirmed, entry.conditionConfirmed]);
   const reviewed = entry.reviewStamp === proof;
   const match = entry.identification;
-  const localBase = match?.provider === "local" && match.locked && match.confidence === "high" &&
+  // Quick review cannot resolve competing artwork or checklist variants.
+  const checkEdition = match?.referenceDetailsTruncated || match?.referenceDetails?.length > 1 ||
+    match?.referenceDetails?.some((option) => option.variant || option.note);
+  const localBase = !checkEdition && match?.provider === "local" && match.locked && match.confidence === "high" &&
     match.suggestion?.name && match.suggestion?.number &&
     !match.conflicts?.length && !match.suggestion.parallel && match.variantStatus === "unclear" &&
     match.uncertainties?.length === 1;

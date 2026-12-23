@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import ScanCaptureStep, { ScanSuggestion } from "./scan/ScanCaptureStep";
+import ReferenceDetails from "./ReferenceDetails";
+import { samePrintKey } from "../lib/stackPlan";
 import ScanDetailsStep from "./scan/ScanDetailsStep";
 import ScanIdentifyStep from "./scan/ScanIdentifyStep";
 import ScanListingStep from "./scan/ScanListingStep";
@@ -209,6 +211,12 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
         />
       )}
 
+      {(step === 1 || step === 2) && state.referenceMatch &&
+        samePrintKey(state.referenceMatch) === samePrintKey(card) && (
+          <aside className="match-summary mb-12">
+            <ReferenceDetails details={state.referenceMatch.referenceDetails} truncated={state.referenceMatch.referenceDetailsTruncated} />
+          </aside>
+      )}
       {step === 2 && (
         <ScanDetailsStep
           card={card}

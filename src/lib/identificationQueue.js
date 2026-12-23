@@ -64,6 +64,7 @@ export function createIdentificationQueue({ store, readImage, identify, now = Da
     }
   }
   async function read(job) {
+    const started = now();
     let result, failure;
     try {
       const [front, back] = await Promise.all([readImage(job.front), job.back && readImage(job.back)]);
@@ -81,12 +82,22 @@ export function createIdentificationQueue({ store, readImage, identify, now = Da
       }
     }
     if (!current(job)) return;
+    // Record the read itself, including any provider wait, without the
+    // queue backlog or the time taken to commit the session to disk.
+    const elapsed = now() - started;
+    const readStats = { requestedProvider: job.provider, durationMs: elapsed >= 0 ? elapsed : null };
     await store.mutate((session) => ({
       ...session, entries: session.entries.map((row) => {
         if (row.id !== job.id) return row;
-        if (failure) return { ...row, identification: { status: "failed", reasons: [failure] } };
+        if (failure) return { ...row, identification: { ...readStats, status: "failed", reasons: [failure] } };
         const next = applyIdentification(row, result);
-        return { ...next, identification: { ...next.identification, provider: result.local ? "local" : job.provider, locked: !!result.locked, checklist: result.checklist, reused: !!result.reused } };
+        return { ...next, identification: {
+          ...next.identification, ...readStats, provider: result.local ? "local" : job.provider,
+          locked: !!result.locked, checklist: result.checklist, reused: !!result.reused,
+          ...(result.local && result.referenceDetails?.length ? {
+            referenceDetails: result.referenceDetails, referenceDetailsTruncated: !!result.referenceDetailsTruncated,
+          } : {}),
+        } };
       }),
     }));
     if (current(job)) latest = job.id;

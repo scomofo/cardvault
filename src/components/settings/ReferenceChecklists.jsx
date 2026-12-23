@@ -3,8 +3,9 @@ import { useToast } from "../Toast";
 import { listChecklists, writeChecklist } from "../../lib/storage";
 import { parseChecklist } from "../../lib/checklistImport";
 import { codeKey } from "../../lib/ocrMatch";
+import { ReferenceLine } from "../ReferenceDetails";
 
-const sample = "Name,Set,Year,Card Number,Type\r\nExample Player,Example Set,2024,007,sports\r\n";
+const sample = "Name,Set,Year,Card Number,Type,Artist,Design Year,Variant,Note\r\nExample Player,Example Set,2024,007,sports,Example Artist,1987,Blue,Horizontal\r\n";
 const byNumber = (cards) => {
   const groups = new Map();
   for (const card of cards) {
@@ -70,6 +71,7 @@ export default function ReferenceChecklists() {
     <details>
       <summary>Import a checklist</summary>
       <p>Choose a UTF-8 CSV, TSV or JSON array with a name, set, year and card number. Save Excel sheets as CSV. Limit each file to 50,000 rows and 12 MB.</p>
+      <p>Use Year for the issue year. Optional reference columns include Artist, Design Year, Variant and Note. For variants, use just one column named Variant, Parallel or Finish. Check the finish on each card yourself.</p>
       <a className="btn btn-ghost btn-sm" href={"data:text/csv;charset=utf-8," + encodeURIComponent(sample)} download="CardVault-checklist.csv">Download sample CSV</a>
       <fieldset disabled={busy} className="mt-8">
         <label>Checklist file<input key={version} className="inp" type="file" accept=".csv,.tsv,.json"
@@ -80,7 +82,10 @@ export default function ReferenceChecklists() {
           <label>Default year or season<input className="inp" placeholder="2024 or 2024-25" value={year} maxLength={12} onChange={(event) => { setYear(event.target.value); reset(); }} /></label>
           {preview ? <>
             <p role="status">{preview.cards.length.toLocaleString()} usable · {preview.duplicates} duplicates · {preview.skipped} skipped</p>
-            <ul>{preview.cards.slice(0, 3).map((card, index) => <li key={index}>{card.name} · {card.year} {card.set} · #{card.number}</li>)}</ul>
+            <ul>{preview.cards.slice(0, 3).map((card, index) => <li key={index}>
+              {card.name} · {card.year} {card.set} · #{card.number}
+              <ReferenceLine row={card} />
+            </li>)}</ul>
             {replacing && <p>This replaces the reference file with the same name on this device.</p>}
             <button className="btn btn-primary" disabled={!preview.cards.length} onClick={save}>{replacing ? "Replace checklist" : "Save checklist"}</button>
           </> : <button className="btn btn-outline" onClick={read}>Preview checklist</button>}

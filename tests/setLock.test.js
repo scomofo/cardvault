@@ -81,6 +81,37 @@ test("a locked match reads only the back and returns a unique reference without 
   assert.match(match.uncertainties.join(" "), /finish/);
 });
 
+test("a set name like Project70 cannot compete with a cropped number or hide real conflicts", async () => {
+  const project = { ...lock, set: "Topps Project70", year: "2021" };
+  const back = "Test Rookie\n2021 Topps Project70\n007";
+  const ref = { ...card, set: project.set, year: project.year, checklist: "Project70.csv", artist: "Artist", designYear: "1956" };
+  const match = await identifyLockedPhotos("front", "back", { provider: "openai", setLock: project }, [], {
+    read: async (_, { region }) => region ? "007" : back,
+    lookup: async (code) => {
+      assert.equal(code, "007");
+      return [ref, { ...ref, variant: "Rainbow" }, { ...ref, set: "Other", artist: "Unrelated" }];
+    },
+    identify: assert.fail,
+  });
+  assert.deepEqual(match.referenceDetails, [
+    { artist: "Artist", designYear: "1956" }, { artist: "Artist", designYear: "1956", variant: "Rainbow" },
+  ]);
+  assert.equal(match.variantStatus, "unclear");
+  assert.equal(match.parallel, "");
+  assert.equal(lockedClues(back, "", project).code, "");
+  assert.equal(lockedClues(back + "\n#Project70", "", project).code, "project70");
+  for (const code of ["#008", "No. 008", "YG-008", "#Project70"]) {
+    assert.throws(() => lockedClues(back + "\n" + code, "007", project), /Conflicting printed numbers/);
+  }
+});
+
+test("Team Card followed by the issue year still verifies the name and checks the locked year", () => {
+  const team = { ...card, name: "Team Card" };
+  const clues = lockedClues("Team Card 2024 Premier", "007", lock);
+  assert.equal(matchLockedCard(clues, [team], lock)?.name, team.name);
+  assert.throws(() => lockedClues("Team Card 2023 Premier", "007", lock), /year disagrees/);
+});
+
 test("conflicting printed evidence and ambiguous references stop before any paid fallback", async () => {
   for (const [back, other] of [
     ["Test Rookie\nNo. 008"], ["Test Rookie\n#007 #008"], ["Test Rookie\n2023"], ["Test Rookie\nSet: Alternate"],
