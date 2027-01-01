@@ -60,3 +60,16 @@
 .batch-purpose .chip[aria-pressed=true] { background: var(--acc-bg); color: var(--acc2); border-color: var(--acc-brd); }
 .batch-fields .inp { max-width: 100%; min-width: 0; }
 .batch-sell .batch-fields > .batch-check { align-items: start; }
+
+.batch-timer { font-variant-numeric: tabular-nums; }
+.batch-timer h2 { font-size: 1rem; margin: 0; }
+.batch-timer [role=timer] { color: var(--acc2); font-size: 1.25rem; }
+.batch-timer > .batch-toolbar > .batch-toolbar { margin-left: auto; }
+.batch-timer .batch-help:last-child { margin-bottom: 0; }
+.batch-pace { margin-top: 8px; font-weight: 600; }
+.batch-time-groups { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.batch-time-groups span { font-size: .875rem; margin-right: 8px; }
+.batch-time-groups strong { margin-left: 5px; }
+.batch-time-groups .chip[aria-pressed=true] { color: var(--acc2); border-color: var(--acc-brd); background: var(--acc-bg); }
+.batch-time-groups .chip:disabled { cursor: default; opacity: .85; }
+#batch-timer, #batch-reason { scroll-margin-top: 100px; }

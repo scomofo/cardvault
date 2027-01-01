@@ -1014,6 +1014,41 @@ test("batch costs stay local, scale with the plan and keep settings separate fro
   assert.deepEqual(paid, []);
 });
 
+test("intake timing follows focused exceptions, pauses across views and keeps confirmed saves", async t => {
+  const { page, home, tab, button } = await open(t);
+  await home();
+  await tab("Batch").click();
+  await button("Start timer").click();
+  await button("Add manual card").click();
+  await button("Add manual card").click();
+  await button(/Missing photo · 2 left/).click();
+  const rows = page.locator(".batch-row");
+  await rows.first().getByRole("button", { name: "Keep in collection" }).click();
+  await button(/Missing photo · 1 left/).waitFor();
+  assert.equal(await rows.count(), 1);
+  await button("Show all cards").click();
+  await button(/Verify match · 2 left/).click();
+  await rows.first().locator("summary").first().click();
+  await rows.first().getByLabel("Card / player name").fill("Practice card");
+  // Confirming identity immediately removes the row from this filter.
+  await rows.first().getByLabel("Exact identity and variant reviewed").click();
+  await button(/Verify match · 1 left/).waitFor();
+  await button("Save selected (1)").click();
+  await page.getByText(/1 saved while timing/).waitFor();
+  await button("Clear finished from queue").click();
+  await tab("Home").click();
+  await tab("Batch").click();
+  await button("Resume timer").click();
+  await button("Pause timer").click();
+  await button("Finish timing").click();
+  const timer = page.getByRole("region", { name: "Intake timer" });
+  await timer.getByText(/1 saved while timing/).waitFor();
+  await timer.getByText(/Longest review/).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await button("Start new timer").click();
+  await timer.getByText(/0 saved while timing/).waitFor();
+});
+
 test("a mixed stack transfers paired photos between devices and retries one lost save", async t => {
   const size = process.env.CARDVAULT_STACK_SIZE === "100" ? 100 : 10;
   const keep = size * 7 / 10;
