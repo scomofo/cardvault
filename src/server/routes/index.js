@@ -1,3 +1,4 @@
+import { registerChecklistRoutes } from "./checklist.routes.js";
 import { registerBatchPublishRoutes } from "./batchPublish.routes.js";
 import { registerBatchDraftRoutes } from "./batchDraft.routes.js";
 import { registerActionQueueRoutes } from "./actionQueue.routes.js";
@@ -57,6 +58,7 @@ export function registerRoutes(app) {
   registerSettingsRoutes(app);
   registerShippingProviderConnectionRoutes(app);
   registerReferenceRoutes(app);
+  registerChecklistRoutes(app);
   registerMigrationRoutes(app);
   registerEbayRoutes(app);
   registerEbayListingCheckRoutes(app);

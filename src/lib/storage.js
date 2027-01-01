@@ -1,6 +1,6 @@
-// IndexedDB wrapper for images and unfinished batches; localStorage for structured data
+// IndexedDB holds photos, resumable batches and large offline snapshots.
 const DB_NAME = "cardvault";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const LISTS = "reference_lists", CODES = "reference_codes";
 const MATCH_STORE = "photo_matches";
 const IMG_STORE = "images";
@@ -8,12 +8,13 @@ const SESSION_STORE = "batch_sessions";
 
 let dbPromise = null;
 
-function openDB() {
+export function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      if (!db.objectStoreNames.contains("snapshots")) db.createObjectStore("snapshots");
       if (!db.objectStoreNames.contains(LISTS)) db.createObjectStore(LISTS, { keyPath: "name" });
       if (!db.objectStoreNames.contains(CODES)) {
         db.createObjectStore(CODES, { keyPath: ["name", "code"] }).createIndex("code", "code");
@@ -106,7 +107,7 @@ export async function cleanupOrphanedImages(validIds) {
   });
 }
 
-// Checklists are local reference data, separate from inventory and backups.
+// Checklists stay local unless explicitly shared with the server.
 // Read only the rows for a printed number instead of loading whole files per scan.
 export async function listChecklists() {
   const db = await openDB();
@@ -141,6 +142,16 @@ export async function checklistSets() {
       };
     }
     page();
+  });
+}
+
+// Only load the checklist the collector chooses for set completion.
+export async function readChecklist(name) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(CODES).objectStore(CODES).getAll(IDBKeyRange.bound([name], [name, []]));
+    request.onsuccess = () => resolve(request.result.flatMap((row) => row.cards));
+    request.onerror = () => reject(request.error);
   });
 }
 
@@ -214,7 +225,8 @@ export async function savePhotoMatch(key, suggestion) {
 export async function clearAllImages() {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([IMG_STORE, SESSION_STORE, MATCH_STORE, LISTS, CODES], "readwrite");
+    const tx = db.transaction([IMG_STORE, SESSION_STORE, MATCH_STORE, LISTS, CODES, "snapshots"], "readwrite");
+    tx.objectStore("snapshots").clear();
     tx.objectStore(LISTS).clear();
     tx.objectStore(CODES).clear();
     tx.objectStore(MATCH_STORE).clear();

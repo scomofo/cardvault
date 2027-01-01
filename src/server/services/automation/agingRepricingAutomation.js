@@ -69,7 +69,9 @@ export function runAgingRepricingAutomation({ autoApply = false } = {}) {
        ) AS duplicate_count
      FROM aging_inventory_view a
      JOIN user_items ui ON ui.id = a.item_id
-     WHERE a.age_days >= 30`,
+     WHERE a.age_days >= 30 AND ui.listing_status IS NOT 'group_draft'
+       AND (NOT EXISTS(SELECT 1 FROM price_snapshots WHERE item_id=ui.id)
+         OR EXISTS(SELECT 1 FROM comparable_snapshots WHERE item_id=ui.id))`,
   );
 
   const actions = [];
@@ -112,7 +114,7 @@ export function runAgingRepricingAutomation({ autoApply = false } = {}) {
       recommendation: suggestion.recommendation,
       suggestedAction: suggestion.action,
       recommendedPrice,
-      autoApplied: autoApply,
+      autoApplied: autoApply && recommendedPrice > 0,
     });
   }
 

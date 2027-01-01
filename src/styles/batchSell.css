@@ -46,3 +46,17 @@
 .batch-publication > summary { cursor: pointer; padding-block: 8px; }
 .batch-publication fieldset { border: 0; min-width: 0; padding: 0; }
 .batch-draft-selector { display: grid; gap: 10px; max-height: 320px; overflow: auto; margin-block: 12px; }
+
+.batch-transfer { padding-block: 6px; overflow-wrap: anywhere; }
+.batch-transfer summary span, .batch-transfer small { color: var(--tx2); font-weight: 400; }
+.batch-transfer small { display: block; margin-top: 3px; }
+.batch-transfer-list { max-height: 360px; overflow-y: auto; }
+.batch-transfer-list > div { display: flex; gap: 10px; align-items: center; justify-content: space-between; border-top: 1px solid var(--brd); padding: 10px 0; }
+.batch-transfer-list .btn { flex-shrink: 0; }
+.batch-transfer .batch-toolbar { margin: 10px 0; }
+.batch-transfer .stack-group p { white-space: pre-line; margin-bottom: 8px; }
+.batch-row .batch-purpose { gap: 6px; margin-block: 12px; }
+.batch-purpose .chip { border: 1px solid var(--brd); }
+.batch-purpose .chip[aria-pressed=true] { background: var(--acc-bg); color: var(--acc2); border-color: var(--acc-brd); }
+.batch-fields .inp { max-width: 100%; min-width: 0; }
+.batch-sell .batch-fields > .batch-check { align-items: start; }

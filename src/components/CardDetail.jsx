@@ -3,16 +3,20 @@ import { useToast } from "./Toast";
 import { PLATFORMS } from "../lib/constants";
 import { useFeeModels } from "../hooks/useFeeModels";
 import { condOf, fmtShort, uid } from "../lib/utils";
+import { listingLifecycle } from "../lib/scanPublish";
 import { buildManualSaleFulfillment, hydrateManualSale } from "../lib/salesViewState";
 import { toggleCardListing } from "../lib/cardDetailState";
 import { useData } from "../lib/DataContext";
 import { decisionsAPI, automationAPI, itemsAPI, salesAPI, listingsAPI } from "../lib/api";
 import { calculateGrade, gradeToTerm, generateConditionReport } from "../lib/grading";
-import PriceChart from "./PriceChart";
+import CollectionEditor from "./CollectionEditor";
+import CardValuation, { ExpensePreview } from "./CardValuation";
+import { cardEstimate, knownCost, pricingIdentity } from "../lib/valuation";
+import { normalizeDraftCondition, conditionLabel } from "../lib/batchDraft";
 import { aiGradePredict } from "../lib/ai";
 import { IconBack, IconTrash, IconCheck, IconSearch, IconPlus, IconZap, IconShield, IconCopy, Spinner, Skeleton } from "./Icons";
-import ProfitWarning from "./ProfitWarning";
-import SoldComps from "./SoldComps";
+import { estimateDraftOutcome } from "../lib/sellingEstimate";
+
 
 function DetailPhoto({ src, side, name }) {
   const [failedSrc, setFailedSrc] = useState(null);
@@ -34,6 +38,8 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   const toast = useToast();
   const { getFeeRate } = useFeeModels();
   const { useServer, queueManualSale, hydrateCollections, flushSync } = useData() || {};
+  const [editing, setEditing] = useState(false);
+  const reserved = detail.listingStatus === "group_draft";
   const [gradePred, setGradePred] = useState(null);
   const [predicting, setPredicting] = useState(false);
   const [salePrice, setSalePrice] = useState("");
@@ -43,6 +49,7 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   const [showQuickList, setShowQuickList] = useState(false);
   const [quickListPlatform, setQuickListPlatform] = useState("ebay");
   const [quickListPrice, setQuickListPrice] = useState("");
+  const [buyerShipping, setBuyerShipping] = useState("4.99");
   const [quickListFormat] = useState("fixed");
   const [decisions, setDecisions] = useState([]);
   const [decisionLoading, setDecisionLoading] = useState(false);
@@ -54,6 +61,8 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   const saleAttempt = useRef(null);
   const saleInFlight = useRef(false);
   const [savingSale, setSavingSale] = useState(false);
+  const requiresSync = listings?.some((row) => row.cardId === detail?.id &&
+    ["live", "publishing", "needs_review", "handoff"].includes(listingLifecycle(row)));
   const activeListing = listings?.find((l) => l.cardId === detail?.id && l.status === "active");
 
   const listedOnJoined = (detail?.listedOn || []).join("|");
@@ -87,7 +96,7 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   };
 
   const markSold = async (id) => {
-    if (saleInFlight.current) return;
+    if (reserved || requiresSync || saleInFlight.current) return;
     const card = catalog.find((entry) => entry.id === id);
     if (!card || card.status === "sold") return;
     if (!salePrice || [salePrice, saleFees, saleShipping].some((value) => !Number.isFinite(Number(value)) || Number(value) < 0)) {
@@ -130,6 +139,10 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
   const quickListAttempt = useRef(null);
   const quickList = async (id) => {
     if (quickListAttempt.current?.busy) return;
+    if (buyerShipping === "" || !Number.isFinite(Number(buyerShipping)) || +buyerShipping < 0) {
+      toast.error("Enter the shipping charge to the buyer, including zero for free shipping.");
+      return;
+    }
     if (!Number.isFinite(Number(quickListPrice)) || Number(quickListPrice) <= 0) { toast.error("Enter a positive price"); return; }
     const card = catalog.find((entry) => entry.id === id);
     if (!card) return;
@@ -138,19 +151,19 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
     const listing = {
       id: quickListAttempt.current.id, cardId: id, cardName: card.name, set: card.set, number: card.number,
       platform: quickListPlatform, format: quickListFormat, startPrice: Number(quickListPrice),
-      buyNowPrice: null, auctionEndDate: null, shipping: 4.99, currentBid: null,
+      buyNowPrice: null, auctionEndDate: null, shipping: Number(buyerShipping), currentBid: null,
       status: "draft", publishStatus: "draft", notes: "", createdAt: new Date().toISOString(),
     };
     try {
       if (useServer) {
-        await itemsAPI.create(card);
-        await listingsAPI.create(listing);
-      }
-      setListings((previous) => [listing, ...previous.filter((entry) => entry.id !== listing.id)]);
+        if ((await flushSync()).pendingCount) throw new Error("Finish syncing before creating a draft.");
+        const saved = await listingsAPI.create(listing);
+        hydrateCollections({ listings: [saved] }, { merge: true });
+      } else setListings((previous) => [listing, ...previous.filter((entry) => entry.id !== listing.id)]);
       setShowQuickList(false);
       setQuickListPrice("");
       quickListAttempt.current = null;
-      toast.info(`Draft saved for ${card.name}. Nothing has been published; open Sales to review and publish.`);
+      toast.info(`Draft saved for ${card.name}. Open Sales to review and publish.`);
     } catch (error) {
       quickListAttempt.current.busy = false;
       toast.error(`Draft save failed: ${error.message}. Your price is retained for retry.`);
@@ -167,9 +180,12 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
     setAutoIdPricing(true);
     setAutoIdResult(null);
     try {
+      if ((await flushSync()).pendingCount) throw new Error("Finish syncing first.");
       const result = await automationAPI.identifyAndPrice(id, {});
+      hydrateCollections({ catalog: [await itemsAPI.get(id)] }, { merge: true });
       setAutoIdResult(result);
-      toast.success("Auto identify + price complete");
+      if (result.pricing?.outcome === "unavailable") toast.info("Identification complete. No new matching price data.");
+      else toast.success("Identification complete. Check the price references.");
     } catch (e) {
       toast.error("Auto ID failed: " + e.message);
     } finally {
@@ -203,13 +219,20 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
     setPredicting(false);
   };
 
+  if (editing) return <CollectionEditor card={detail} images={{ front: detailFrontImg, back: detailBackImg }}
+    close={() => { setEditing(false); setAutoIdResult(null); }} />;
   const quickListFeeRate = getFeeRate(quickListPlatform);
+  const preview = buyerShipping === "" ? null : estimateDraftOutcome({ price: quickListPrice,
+    buyerShipping, costBasis: knownCost(detail), costKnown: knownCost(detail) != null, feeRate: quickListFeeRate });
 
   return (
       <div className="slide-up">
         <button className="btn btn-ghost btn-sm mb-10" onClick={() => onBack(null)}>
           <IconBack size={14} /> Back
         </button>
+
+        <button className="btn btn-primary btn-sm mb-10" onClick={() => setEditing(true)}>Edit card</button>
+        {reserved && <p className="card">Reserved in a group draft. Release in Batch before selling separately.</p>}
 
         <div className="flex flex-wrap gap-10 justify-center mb-10">
           <DetailPhoto key={`${detail.id}-front`} src={detailFrontImg} side="Front" name={detail.name} />
@@ -218,17 +241,18 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
         </div>
 
         <h2 className="gold text-center" style={{ fontSize: 24, fontWeight: 900, margin: "8px 0" }}>{detail.name}</h2>
-        <div className="text-center text-sm text-dim mb-12">{[detail.set, detail.year, detail.number && `#${detail.number}`].filter(Boolean).join(" \u00b7 ")}</div>
+        <div className="text-center text-sm text-dim mb-12">{[detail.set, detail.year, detail.number && `#${detail.number}`, detail.parallel, detail.serialNumber, detail.gradingCompany, detail.grade, detail.certNumber].filter(Boolean).join(" \u00b7 ")}</div>
 
+        <p className="text-center text-sm mb-12">{[detail.binder, detail.storageLocation].filter(Boolean).join(" · ")}</p>
         <div className="card-hero mb-10">
           <div className="stat-grid">
             <div className="stat-item">
               <div className="lbl">Condition</div>
-              <span style={{ color: condOf(detail.condition).c, fontWeight: 700, fontSize: 15 }}>{condOf(detail.condition).l}</span>
+              <span style={{ color: condOf(detail.condition).c, fontWeight: 700, fontSize: 15 }}>{detail.grade || (detail.conditionKnown === false || detail.conditionKnown === 0 ? "Uninspected" : conditionLabel(normalizeDraftCondition(detail.condition)))}</span>
             </div>
             <div className="stat-item">
               <div className="lbl">Value</div>
-              <span className="gold stat-value">{fmtShort(detail.priceEstimate?.mid)}</span>
+              <span className="gold stat-value">{cardEstimate(detail) == null ? "—" : fmtShort(cardEstimate(detail))}</span>
             </div>
             <div className="stat-item">
               <div className="lbl">Status</div>
@@ -238,12 +262,13 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
             </div>
             <div className="stat-item">
               <div className="lbl">Cost</div>
-              <span style={{ fontSize: 15 }}>{detail.costBasis ? fmtShort(detail.costBasis) : "\u2014"}</span>
+              <span style={{ fontSize: 15 }}>{knownCost(detail) != null ? fmtShort(knownCost(detail)) : "\u2014"}</span>
             </div>
           </div>
         </div>
 
-        {detail.priceHistory?.length > 1 && <div className="card mb-10"><PriceChart data={detail.priceHistory} /></div>}
+        <CardValuation key={pricingIdentity(detail)} card={detail} catalog={catalog} remote={autoIdResult} />
+        <ExpensePreview key={JSON.stringify([detail.id, knownCost(detail), cardEstimate(detail)])} card={detail} getFeeRate={getFeeRate} />
 
         <div className="card mb-10">
           <div className="flex justify-between items-center">
@@ -293,8 +318,8 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
         <div className="card mb-10">
           <div className="flex justify-between items-center">
             <div className="lbl" style={{ margin: 0 }}>Listed On</div>
-            {detail.status !== "sold" && (
-              <button className="btn btn-primary btn-sm" onClick={() => { setShowQuickList(!showQuickList); setQuickListPrice(detail.priceEstimate?.mid ? String(detail.priceEstimate.mid) : ""); }}>
+            {detail.status !== "sold" && !reserved && !isListed && !listings.some((row) => row.cardId === detail.id && row.status !== "ended") && (
+              <button className="btn btn-primary btn-sm" onClick={() => { setShowQuickList(!showQuickList); setQuickListPrice(cardEstimate(detail) ? String(cardEstimate(detail)) : ""); }}>
                 <IconPlus size={12} /> Create draft
               </button>
             )}
@@ -302,7 +327,7 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
           <div className="chip-row mt-6">
             {PLATFORMS.map((p) => (
               <button key={p.v} onClick={() => toggleListed(detail.id, p.v)}
-                disabled={detail.status === "sold"} aria-pressed={(detail.listedOn || []).includes(p.v)}
+                disabled={reserved || detail.status === "sold"} aria-pressed={(detail.listedOn || []).includes(p.v)}
                 className={`chip ${(detail.listedOn || []).includes(p.v) ? "active" : ""}`}>
                 {p.l}{(detail.listedOn || []).includes(p.v) ? " \u2713" : ""}
               </button>
@@ -310,7 +335,7 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
           </div>
 
           {/* Create draft form */}
-          {showQuickList && detail.status !== "sold" && (
+          {showQuickList && !reserved && detail.status !== "sold" && (
             <div className="fade mt-10" style={{ padding: 12, background: "var(--acc-bg)", borderRadius: "var(--radius)", border: "1px solid var(--acc-brd)" }}>
               <div className="form-grid mt-4">
                 <label className="fld">
@@ -323,15 +348,15 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
                   <span className="text-xxs text-dim">Price (CAD)</span>
                   <input className="inp fw-700" type="number" step="0.01" value={quickListPrice} onChange={(e) => setQuickListPrice(e.target.value)} autoFocus />
                 </label>
+                <label className="fld">
+                  <span className="text-xxs text-dim">Buyer shipping (CAD)</span>
+                  <input className="inp" type="number" min="0" step=".01" value={buyerShipping} onChange={(e) => setBuyerShipping(e.target.value)} />
+                </label>
               </div>
-              {quickListPrice && (
-                <div className="text-xxs text-dim mt-6">
-                  Fees: {fmtShort(parseFloat(quickListPrice) * quickListFeeRate)} ({(quickListFeeRate * 100).toFixed(1)}%)
-                  {" "}&middot; Net: {fmtShort(parseFloat(quickListPrice) - parseFloat(quickListPrice) * quickListFeeRate - 4.99 - (parseFloat(detail.costBasis) || 0))}
-                </div>
-              )}
-              <SoldComps comps={autoIdResult?.pricing?.recommendations} />
-              <ProfitWarning price={parseFloat(quickListPrice)} costBasis={parseFloat(detail.costBasis) || 0} feeRate={quickListFeeRate} shipping={4.99} />
+              {preview && <p className="text-xxs text-dim mt-6">
+                {fmtShort(preview.proceedsBeforePostage)} after {(quickListFeeRate * 100).toFixed(1)}% fees, before postage and other expenses.
+                {" "}Use the net proceeds calculator above for the full estimate.
+              </p>}
               <div className="flex gap-8 mt-8">
                 <button className="btn btn-primary btn-sm flex-1" onClick={() => quickList(detail.id)}>
                   <IconCheck size={12} /> Create Listing
@@ -413,7 +438,7 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
         <div className="card mb-10">
           <div className="lbl">Automation</div>
           <div className="form-grid-3 mt-6">
-            <button className="btn btn-outline btn-sm" onClick={() => runAutoIdentifyPrice(detail.id)} disabled={autoIdPricing}>
+            <button className="btn btn-outline btn-sm" onClick={() => runAutoIdentifyPrice(detail.id)} disabled={autoIdPricing || reserved || !useServer || isListed || detail.status === "sold"}>
               {autoIdPricing ? <Spinner size={12} /> : <IconZap size={12} />} ID + Price
             </button>
             <button className="btn btn-outline btn-sm" onClick={() => runAutoGrading(detail.id)}>
@@ -425,9 +450,9 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
           </div>
           {autoIdResult && (
             <div className="fade mt-8">
-              <div className="text-xs fw-700">ID Result: <span style={{ color: "var(--acc)" }}>{autoIdResult.identification?.result?.recommendation?.replace(/_/g, " ") || "complete"}</span></div>
-              {autoIdResult.pricing?.recommendations?.[0] && (
-                <div className="text-xs mt-4">Suggested: <span className="gold fw-700">{fmtShort(autoIdResult.pricing.recommendations[0].price)}</span> ({autoIdResult.pricing.recommendations[0].strategy})</div>
+              <div className="text-xs fw-700">ID Result: <span style={{ color: "var(--acc)" }}>{autoIdResult.identification?.recommendation?.replace(/_/g, " ") || "complete"}</span></div>
+              {autoIdResult.pricing?.suggestedPrice > 0 && (
+                <div className="text-xs mt-4">Suggested: <span className="gold fw-700">{fmtShort(autoIdResult.pricing.suggestedPrice)}</span> ({autoIdResult.pricing.pricingConfidence + " confidence"})</div>
               )}
             </div>
           )}
@@ -454,7 +479,9 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
           )}
         </div>
 
-        {detail.status !== "sold" ? (
+        {reserved ? null : detail.status !== "sold" && requiresSync ? (
+          <p className="card text-xs">Sync the order in Sales or end the live listing before recording a separate sale.</p>
+        ) : detail.status !== "sold" ? (
           <div className="card mb-10">
             <div className="lbl">Mark as Sold</div>
             <div className="form-grid mt-6">
@@ -477,7 +504,8 @@ export default function CardDetail({ detail, detailFrontImg, detailBackImg, cata
           </div>
         )}
 
-        <button className="btn btn-danger btn-sm" onClick={doDelete}><IconTrash size={14} /> Delete Card</button>
+        {!reserved && !isListed && detail.status !== "sold" && !listings.some((row) => row.cardId === detail.id && row.status !== "ended") &&
+          <button className="btn btn-danger btn-sm" onClick={doDelete}><IconTrash size={14} /> Delete Card</button>}
       </div>
   );
 }

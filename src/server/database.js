@@ -1,3 +1,4 @@
+import { createIntakeTables } from "./services/intake/schema.js";
 import Database from "better-sqlite3";
 import { mkdirSync } from "fs";
 import { dirname, resolve } from "path";
@@ -6,6 +7,8 @@ import { createReferenceTables } from "./referenceSchema.js";
 import { runMigrations, createIndexes } from "./migrations.js";
 
 import { createPublishBatchTables } from "./services/batchPublish/schema.js";
+
+import { createSellerTables } from "./services/marketplaces/sellerSchema.js";
 
 let db = null;
 
@@ -31,6 +34,8 @@ export function initDB() {
   createPublishBatchTables(db);
   runMigrations(db);
   createIndexes(db);
+  createIntakeTables(db);
+  createSellerTables(db);
   return db;
 }
 

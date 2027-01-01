@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 
 // Card images live as files next to the SQLite DB so backups stay a single
@@ -58,4 +58,12 @@ export function readImageFile(id) {
     }
   }
   return null;
+}
+
+export function hasImageFile(id) {
+  if (!isValidImageId(id)) return false;
+  return Object.keys(EXTENSION_MIMES).some((ext) => {
+    const stat = statSync(join(imagesDir(), `${id}.${ext}`), { throwIfNoEntry: false });
+    return stat?.isFile() && stat.size > 0;
+  });
 }

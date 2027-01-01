@@ -62,14 +62,26 @@ function serviceCodeFrom(rate = {}, service = {}) {
   );
 }
 
+const canadianPostal = /^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTVWXYZ]\d[ABCEGHJ-NPRSTVWXYZ]\d$/;
+const canadaProvince = /^(AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)$/;
+const validField = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= 120 && !/[\r\n]/.test(v);
+
+function validOrigin(origin, postalCode) {
+  return [origin.name || origin.company, origin.addressLine1 || origin.address_line_1, origin.city].every(validField)
+    && canadaProvince.test(origin.province || origin.provState || origin.prov_state)
+    && /^[2-9]\d{9}$/.test(String(origin.phone || "").replace(/[ ().-]/g, ""))
+    && (!origin.postalCode || normalizePostalCode(origin.postalCode) === normalizePostalCode(postalCode));
+}
+
 function missingLabel(key) {
   return {
     customerNumber: "customer number",
     contractId: "contract ID",
     originPostalCode: "origin postal code",
     destinationPostalCode: "destination postal code",
+    destinationAddress: "recipient, street, city and province",
     serviceCode: "service code",
-    originAddress: "origin address",
+    originAddress: "sender name, phone, street, city and province",
     packageDimensions: "package dimensions",
     weightOz: "package weight",
   }[key] || key;
@@ -80,18 +92,20 @@ export function validateCanadaPostShipmentReadiness({ metadata = {}, rate = {}, 
   const missing = [];
   if (!field(metadata, "customerNumber", "customer_number")) missing.push("customerNumber");
   if (!field(metadata, "contractId", "contract_id")) missing.push("contractId");
-  if (!field(metadata, "originPostalCode", "origin_postal_code")) missing.push("originPostalCode");
+  if (!canadianPostal.test(normalizePostalCode(field(metadata, "originPostalCode", "origin_postal_code")))) missing.push("originPostalCode");
   const origin = shipFrom(metadata);
-  if (
-    !firstDefined(origin.addressLine1, origin.address_line_1)
-    || !origin.city
-    || !firstDefined(origin.province, origin.provState, origin.prov_state)
-  ) {
-    missing.push("originAddress");
-  }
-  if (!firstDefined(shipment.destinationPostalCode, shipment.destination_postal_code, destinationAddress(shipment).postalCode)) {
-    missing.push("destinationPostalCode");
-  }
+  if (!validOrigin(origin, field(metadata, "originPostalCode", "origin_postal_code"))) missing.push("originAddress");
+  const dest = destinationAddress(shipment);
+  const postal = normalizePostalCode(firstDefined(shipment.destinationPostalCode, shipment.destination_postal_code, dest.postalCode));
+  const country = String(shipment.country || dest.country || "CA").toUpperCase();
+  if (!postal || (country === "CA" && !canadianPostal.test(postal))
+      || (dest.postalCode && normalizePostalCode(dest.postalCode) !== postal)) missing.push("destinationPostalCode");
+  const province = dest.province || dest.provState || dest.prov_state;
+  if (![dest.name, dest.addressLine1 || dest.address_line_1, dest.city, province]
+    .every(validField)
+    || (dest.addressLine2 && !validField(dest.addressLine2)) || !/^[A-Z]{2}$/.test(country)
+    || (country === "CA" && !canadaProvince.test(province))
+    || (dest.country && dest.country !== country)) missing.push("destinationAddress");
   if (!serviceCodeFrom(rate, service)) missing.push("serviceCode");
   if (![dimensions.length, dimensions.width, dimensions.height].every((value) => Number.isFinite(value) && value > 0)) {
     missing.push("packageDimensions");
@@ -133,8 +147,8 @@ export function buildCanadaPostCreateShipmentPayload({ metadata = {}, rate = {},
   <delivery-spec>
     <service-code>${escapeXml(serviceCode)}</service-code>
     <sender>
-${tag("company", origin.name || origin.company || "CardVault")}
-${tag("contact-phone", origin.phone || "0000000000")}
+${tag("company", origin.name || origin.company)}
+${tag("contact-phone", String(origin.phone).replace(/\D/g, ""))}
       <address-details>
 ${tag("address-line-1", origin.addressLine1 || origin.address_line_1 || "")}
 ${tag("city", origin.city || "")}
@@ -143,9 +157,9 @@ ${tag("postal-zip-code", normalizePostalCode(origin.postalCode || origin.postal_
       </address-details>
     </sender>
     <destination>
-${tag("name", destination.name || "CardVault Buyer")}
+${tag("name", destination.name)}
       <address-details>
-${tag("address-line-1", destination.addressLine1 || destination.address_line_1 || "")}
+${tag("address-line-1", destination.addressLine1 || destination.address_line_1)}${destination.addressLine2 ? "\n" + tag("address-line-2", destination.addressLine2) : ""}
 ${tag("city", destination.city || "")}
 ${tag("prov-state", destination.province || destination.provState || destination.prov_state || "")}
 ${tag("country-code", shipment.country || destination.country || "CA")}
@@ -228,15 +242,9 @@ export function buildCanadaPostTransmitShipmentsPayload({ metadata = {}, groupId
   const missing = [];
 
   if (!customerNumber) missing.push("customerNumber");
-  if (!originPostalCode) missing.push("originPostalCode");
+  if (!canadianPostal.test(originPostalCode)) missing.push("originPostalCode");
   if (!groups.length) missing.push("groupIds");
-  if (
-    !firstDefined(origin.addressLine1, origin.address_line_1)
-    || !origin.city
-    || !firstDefined(origin.province, origin.provState, origin.prov_state)
-  ) {
-    missing.push("originAddress");
-  }
+  if (!validOrigin(origin, field(metadata, "originPostalCode", "origin_postal_code"))) missing.push("originAddress");
 
   const preflight = {
     ok: missing.length === 0,
@@ -259,8 +267,8 @@ ${groupXml}
   <requested-shipping-point>${escapeXml(originPostalCode)}</requested-shipping-point>
   <method-of-payment>${escapeXml(paymentMethod)}</method-of-payment>
   <manifest-address>
-${tag("manifest-company", origin.company || origin.name || "CardVault", "    ")}
-${tag("phone-number", origin.phone || "0000000000", "    ")}
+${tag("manifest-company", origin.company || origin.name, "    ")}
+${tag("phone-number", String(origin.phone).replace(/\D/g, ""), "    ")}
     <address-details>
 ${tag("address-line-1", origin.addressLine1 || origin.address_line_1 || "", "      ")}
 ${tag("city", origin.city || "", "      ")}

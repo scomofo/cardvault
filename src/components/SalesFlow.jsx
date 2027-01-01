@@ -6,12 +6,14 @@ import { useFeeModels } from "../hooks/useFeeModels";
 import { uid, fmtShort } from "../lib/utils";
 import { actionQueueAPI, marketplacesAPI, ordersAPI, listingsAPI, salesAPI, automationAPI, purchasesAPI, itemsAPI } from "../lib/api";
 import { importEbayPurchasesLocal, parseEbayPurchaseImport } from "../lib/ebayPurchaseImport";
-import { buildManualSaleFulfillment, hydrateManualSale, loadServerSalesState, summarizeMarketplaceCrosspostResults, summarizeMarketplaceSyncResults } from "../lib/salesViewState";
+import { saleSummary, buildManualSaleFulfillment, hydrateManualSale, loadServerSalesState, summarizeMarketplaceCrosspostResults, summarizeMarketplaceSyncResults } from "../lib/salesViewState";
 import { applyChannelToListing, isStubChannel, summarizePublishOutcome, listingLifecycle } from "../lib/scanPublish";
 import { requestNotificationPermission, canNotify, sendNotification, scheduleAuctionNotification, cancelNotificationTimer } from "../lib/notifications";
 import { IconPlus, IconBell, IconUpload, IconRefresh, Spinner } from "./Icons";
 import EbayExport from "./EbayExport";
 import ActiveListingCard from "./ActiveListingCard";
+import { EbayOrderFeed, OrderSettlement } from "./SellerOrderTools";
+import { sellerAPI } from "../lib/api";
 import OrderShippingActions from "./OrderShippingActions";
 import PickingList from "./PickingList";
 import { summarizeShippingOutcome } from "../lib/shippingOutcome";
@@ -53,6 +55,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     auctionEndDate: "", shipping: "4.99", notes: "",
   });
   const [shippingBusy, setShippingBusy] = useState(null);
+  const [environment, setEnvironment] = useState(null);
 
   const [addToCollection, setAddToCollection] = useState(true);
   const [importToCollection, setImportToCollection] = useState(true);
@@ -63,6 +66,14 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     name: "", set: "", platform: "ebay", price: "", shipping: "", seller: "", date: "", notes: "",
   });
 
+  const salesByOrder = useMemo(() => {
+    const groups = new Map();
+    for (const sale of sales) {
+      if (!groups.has(sale.orderId)) groups.set(sale.orderId, []);
+      groups.get(sale.orderId).push(sale);
+    }
+    return groups;
+  }, [sales]);
   const contents = useMemo(() => orderContents(sales, catalog), [sales, catalog]);
   const activeListings = useMemo(() => listings.filter((l) => ["active", "draft", "ready"].includes(l.status)), [listings]);
   const completedListings = useMemo(() => listings.filter((l) => l.status === "sold" || l.status === "ended"), [listings]);
@@ -70,7 +81,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     const soon = Date.now() + 60 * 60 * 1000;
     return activeListings.filter((l) => l.format === "auction" && l.auctionEndDate && new Date(l.auctionEndDate).getTime() <= soon).length;
   }, [activeListings]);
-  const unlistedCards = useMemo(() => catalog.filter((c) => c.status === "inventory" && c.name && !listings.some((l) => l.cardId === c.id && !["sold", "ended"].includes(l.status))), [catalog, listings]);
+  const unlistedCards = useMemo(() => catalog.filter((c) => c.status === "inventory" && c.listingStatus !== "group_draft" && c.name && !listings.some((l) => l.cardId === c.id && !["sold", "ended"].includes(l.status))), [catalog, listings]);
 
   // Record-level deep links (Next Best Action, action queue, global search):
   // switch to the tab holding the record, then highlight and scroll to it.
@@ -221,7 +232,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
       setSellPrice("");
       setSellTracking("");
       setTab("orders");
-      sendNotification("Card sold!", `${listing.cardName} sold for ${fmtShort(sale.salePrice)} on ${listing.platform}. Net: ${fmtShort(sale.netProfit)}`);
+      sendNotification("Card sold!", `${listing.cardName} sold for ${fmtShort(sale.salePrice)} on ${listing.platform}. ${sale.netProfit == null ? "Profit pending" : "Net " + fmtShort(sale.netProfit)}`);
       if (useServer) toast.success(`Sold: ${listing.cardName}. Order queued for shipping.`);
       else toast.info("Sale and order saved on this device. Reconnect to sync before shipping.");
     } finally {
@@ -390,7 +401,9 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     return `${m}m`;
   };
 
-  const totalActive = useMemo(() => activeListings.reduce((s, l) => s + (l.startPrice || 0), 0), [activeListings]);
+  const live = useMemo(() => activeListings.filter((l) => listingLifecycle(l) === "live"), [activeListings]);
+  const totalActive = useMemo(() => live.reduce((s, l) => s + (l.startPrice || 0), 0), [live]);
+  const booked = useMemo(() => saleSummary(sales, orders), [sales, orders]);
   const totalPurchases = useMemo(() => purchases.reduce((s, p) => s + p.totalCost, 0), [purchases]);
   const newListingFeeRate = getFeeRate(newListing.platform);
 
@@ -512,28 +525,31 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
     }
   }
 
-  const automateShipping = async (orderId, reviewRetry = false) => {
+  const automateShipping = async (orderId, reviewRetry = false, parcel) => {
     const message = reviewRetry
       ? "Have you checked the provider and confirmed there is NO existing label or charge for this order? Retrying can buy postage."
       : "This may purchase postage from your configured shipping provider. Continue?";
     if (!window.confirm(message)) return;
     try {
       setShippingBusy(orderId);
-      const result = await automationAPI.automateShipment(orderId, reviewRetry ? { retry: true, confirmNoExistingLabel: true } : {});
+      const result = await automationAPI.automateShipment(orderId, reviewRetry ? { ...parcel, retry: true, confirmNoExistingLabel: true } : parcel);
       await refreshServerSalesState();
       const summary = summarizeShippingOutcome(result);
       (toast[summary.type] || toast.info)(summary.message);
+      return result.label_status === "purchased";
     } catch (error) { toast.error(error.message); }
     finally { setShippingBusy(null); }
   };
 
-  const confirmDispatch = async (orderId) => {
+  const confirmDispatch = async (orderId, details) => {
     if (!window.confirm("Confirm that this order has been handed to the carrier. A purchased label alone does not mean it is shipped.")) return;
     try {
       setShippingBusy(orderId);
-      await ordersAPI.dispatch(orderId, { confirmed: true });
+      if (details.orderIds) await sellerAPI.combined({ ...details, confirmed: true });
+      else await ordersAPI.dispatch(orderId, { ...details, confirmed: true });
       await refreshServerSalesState();
-      toast.success("Dispatch recorded.");
+      toast.success("Dispatch recorded locally.");
+      return true;
     } catch (error) { toast.error(error.message); }
     finally { setShippingBusy(null); }
   };
@@ -547,6 +563,7 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
         )}
       </div>
 
+      {useServer && <EbayOrderFeed onRefresh={refreshServerSalesState} onEnvironment={setEnvironment} />}
       {failedReads.length > 0 && (
         <div role="alert" className="card mb-12 text-xs">
           Couldn’t refresh {failedReads.map((k) => k === "actionQueue" ? "action queue" : k).join(", ")}. Showing saved data.
@@ -556,14 +573,14 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
       <div className="card-hero mb-12">
         <div className="stat-grid">
           <div className="stat-item">
-            <div className="lbl" style={{ margin: 0 }}>Active</div>
-            <div className="stat-value gold">{activeListings.length}</div>
+            <div className="lbl" style={{ margin: 0 }}>Live</div>
+            <div className="stat-value gold">{live.length}</div>
             <div className="stat-sub">{fmtShort(totalActive)}</div>
           </div>
           <div className="stat-item">
             <div className="lbl" style={{ margin: 0 }}>Sold</div>
-            <div className="stat-value text-grn">{completedListings.filter((l) => l.status === "sold").length}</div>
-            <div className="stat-sub">{fmtShort(sales.reduce((s, x) => s + x.netProfit, 0))} net</div>
+            <div className="stat-value text-grn">{sales.length}</div>
+            <div className="stat-sub">{booked.profit == null ? "Net pending" : fmtShort(booked.profit) + " net"}{booked.profit != null && !!booked.waiting && ` · ${booked.waiting} pending` }</div>
           </div>
           <div className="stat-item">
             <div className="lbl" style={{ margin: 0 }}>Bought</div>
@@ -908,7 +925,8 @@ export default function SalesFlow({ onNavigate, focus, onFocusConsumed }) {
                   )}
                 </div>
                 {(o.trackingNumber || o.tracking_number) && <div className="text-xxs text-dim mt-6">Tracking: {o.trackingNumber || o.tracking_number}</div>}
-                <OrderShippingActions order={o} grouped={contents.get(o.id)?.length > 1} busy={!useServer || !!shippingBusy || !!busyListingId || failedReads.includes("orders")} onPrepare={automateShipping} onDispatch={confirmDispatch} />
+                <OrderSettlement order={o} lines={salesByOrder.get(o.id) || []} disabled={!useServer || !!shippingBusy || failedReads.includes("orders") || failedReads.includes("sales")} onRefresh={refreshServerSalesState} />
+                <OrderShippingActions order={o} orders={orders} onRefresh={refreshServerSalesState} environment={environment} grouped={contents.get(o.id)?.length > 1} busy={!useServer || !!shippingBusy || !!busyListingId || failedReads.includes("orders")} onPrepare={automateShipping} onDispatch={confirmDispatch} />
               </div>
             ))
           )}

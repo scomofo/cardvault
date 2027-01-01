@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import { useToast } from "../Toast";
-import { listChecklists, writeChecklist } from "../../lib/storage";
+import { checklistAPI } from "../../lib/api";
+import { useData } from "../../lib/DataContext";
+import { listChecklists, readChecklist, writeChecklist } from "../../lib/storage";
 import { parseChecklist } from "../../lib/checklistImport";
 import { codeKey } from "../../lib/ocrMatch";
 import { ReferenceLine } from "../ReferenceDetails";
@@ -19,6 +21,8 @@ const byNumber = (cards) => {
 
 export default function ReferenceChecklists() {
   const toast = useToast();
+  const { useServer } = useData();
+  const [shared, setShared] = useState(null);
   const [lists, setLists] = useState([]);
   const [file, setFile] = useState(null);
   const [version, setVersion] = useState(0);
@@ -30,6 +34,36 @@ export default function ReferenceChecklists() {
   useEffect(() => {
     listChecklists().then(setLists).catch(() => setError("Could not read checklists on this device."));
   }, []);
+  useEffect(() => {
+    let active = true;
+    if (useServer) checklistAPI.list().then(rows => { if (active) setShared(rows); }).catch(() => { if (active) setShared(null); });
+    return () => { active = false; };
+  }, [useServer]);
+  function share(name) {
+    const existing = shared.find(entry => entry.name === name);
+    if (existing && !window.confirm("Replace " + name + " on the server? Copies already saved on other devices will stay unchanged.")) return;
+    return run(async () => {
+      await checklistAPI.share(name, await readChecklist(name), existing?.version);
+      setShared(await checklistAPI.list());
+      toast.success("Shared on this CardVault server");
+    });
+  }
+  function download(entry) {
+    if (lists.some(row => row.name === entry.name) && !window.confirm("Replace the local copy of " + entry.name + "?")) return;
+    return run(async () => {
+      const { name, cards } = await checklistAPI.get(entry.version);
+      await writeChecklist(name, byNumber(cards));
+      setLists(await listChecklists());
+      toast.success("Checklist available on this device");
+    });
+  }
+  function unshare(entry) {
+    if (!window.confirm("Remove " + entry.name + " from the server? Local copies are kept.")) return;
+    return run(async () => {
+      await checklistAPI.remove(entry.version);
+      setShared(await checklistAPI.list());
+    });
+  }
   const replacing = lists.some((entry) => entry.name === file?.name);
   async function run(work) {
     setBusy(true);
@@ -63,9 +97,10 @@ export default function ReferenceChecklists() {
   }
   return <section className="card mb-12 reference-lists" aria-label="Reference checklists">
     <h2 className="lbl">Reference checklists</h2>
-    <p>Match the text on a card back against downloaded checklists before using API credits. Files stay on this device, separate from your inventory and backup.</p>
+    <p>Match the text on a card back against downloaded checklists before using API credits. Files stay on this device unless you share them with your CardVault server. Shared lists are included in full server backups.</p>
     {lists.map((entry) => <div className="match-header" key={entry.name}>
       <span>{entry.name} · {entry.count.toLocaleString()} reference cards</span>
+      {useServer && shared && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => share(entry.name)}>{shared.some(s => s.name === entry.name) ? "Update shared copy" : "Share checklist"}</button>}
       <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => remove(entry.name)} aria-label={"Remove " + entry.name}>Remove</button>
     </div>)}
     <details>
@@ -92,6 +127,16 @@ export default function ReferenceChecklists() {
         </>}
       </fieldset>
     </details>
+    {useServer && <details>
+      <summary>Shared checklists{shared && " (" + shared.length + ")"}</summary>
+      <p>Save a copy here to use it for local matching and set completion. Replacements on another device require a fresh download.</p>
+      <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(async () => setShared(await checklistAPI.list()))}>Refresh shared checklists</button>
+      {shared?.map(entry => <div key={entry.version} className="match-header">
+        <span>{entry.name} · {entry.count.toLocaleString()} cards</span>
+        <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => download(entry)}>Save to device</button>
+        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => unshare(entry)}>Stop sharing</button>
+      </div>)}
+    </details>}
     {busy && <p role="status">Processing checklist…</p>}
     {error && <p role="alert" className="text-red">{error}</p>}
   </section>;

@@ -6,7 +6,8 @@ import {
   toSnake,
 } from "../mappers/recordMappers.js";
 import { markListingSold, restoreListingAfterOperationalDelete, syncItemState } from "../services/listingStateSync.js";
-import { recordManualSale } from "../services/manualSale.js";
+import { saleCost } from "../services/saleCost.js";
+import { recordManualSale, manualSaleConflict } from "../services/manualSale.js";
 import { requireProtectedConfigWrite } from "../auth.js";
 import { requireJsonBody } from "../validation/common.js";
 import { validateSalePayload } from "../validation/writeValidators.js";
@@ -20,11 +21,13 @@ function applySaleUpdate(saleId, existing, updates) {
   // A marketplace order can have several sale rows. A stale sync retry must
   // neither break the grouping nor revert provider totals or actual postage.
   if (existing.order_id && get(`SELECT 1 FROM orders o WHERE o.id = ? AND (
+      EXISTS(SELECT 1 FROM seller_settlements t WHERE t.order_id=o.id) OR
       NULLIF(o.external_order_id, '') IS NOT NULL OR EXISTS (
         SELECT 1 FROM shipments s WHERE s.order_id = o.id
         AND (s.label_status = 'purchased' OR s.status IN ('shipped','delivered'))
       ))`, [existing.order_id])) return null;
   const body = { ...existing, ...updates };
+  const basis = body.card_id ? saleCost(get("SELECT * FROM user_items WHERE id=?", [body.card_id])) : body.cost_basis ?? null;
   const nextOrderId = body.order_id || null;
   if (nextOrderId) {
     const linkedOrder = get("SELECT id, sale_id, external_order_id FROM orders WHERE id = ?", [nextOrderId]);
@@ -49,7 +52,7 @@ function applySaleUpdate(saleId, existing, updates) {
       body.card_name,
       body.card_set,
       body.sale_price ?? 0,
-      body.cost_basis ?? 0,
+      basis,
       body.platform,
       body.buyer_handle,
       body.fees ?? 0,
@@ -58,7 +61,7 @@ function applySaleUpdate(saleId, existing, updates) {
       body.grading_cost ?? 0,
       body.tax_collected ?? 0,
       body.payout_amount ?? 0,
-      body.net_profit ?? 0,
+      basis == null ? null : body.net_profit ?? null,
       body.tracking_number ?? null,
       body.listing_id,
       body.date,
@@ -185,11 +188,14 @@ export function registerSalesRoutes(app) {
       }
       const linkedCardId = body.card_id || linkedOrder?.item_id || listingRecord?.card_id || null;
       const itemRecord = linkedCardId
-        ? get("SELECT id, sale_status FROM user_items WHERE id = ?", [linkedCardId])
+        ? get("SELECT id,sale_status,cost_basis,cost_basis_known,price_estimate FROM user_items WHERE id = ?", [linkedCardId])
         : null;
       if (linkedCardId && !itemRecord) {
         return res.status(404).json({ error: "linked item not found" });
       }
+      const conflict = manualSaleConflict(linkedCardId);
+      if (conflict) return res.status(409).json({ error: conflict });
+      const basis = itemRecord ? saleCost(itemRecord) : body.cost_basis ?? null;
       const saleDate = body.date || linkedOrder?.sold_at || new Date().toISOString();
       const salePrice = body.sale_price ?? linkedOrder?.sale_price ?? 0;
       const resolvedPlatform = body.platform || linkedOrder?.platform || null;
@@ -210,7 +216,7 @@ export function registerSalesRoutes(app) {
             body.card_name,
             body.card_set,
             salePrice,
-            body.cost_basis || 0,
+            basis,
             resolvedPlatform,
             resolvedBuyerHandle,
             body.fees || 0,
@@ -219,7 +225,7 @@ export function registerSalesRoutes(app) {
             body.grading_cost || 0,
             body.tax_collected || 0,
             body.payout_amount || 0,
-            body.net_profit || 0,
+            basis == null ? null : body.net_profit ?? null,
             body.tracking_number || null,
             linkedListingId,
             saleDate,
@@ -248,7 +254,7 @@ export function registerSalesRoutes(app) {
               WHERE id = ?`,
             [
               linkedListingId,
-              body.net_profit || 0,
+              basis == null ? null : body.net_profit ?? null,
               saleDate,
               linkedCardId,
             ],
@@ -281,6 +287,9 @@ export function registerSalesRoutes(app) {
       const existing = get("SELECT * FROM sales WHERE id = ?", [req.params.id]);
       if (!existing) return res.status(404).json({ error: "Sale not found" });
 
+      if (existing.order_id && get("SELECT 1 FROM seller_settlements WHERE order_id=? UNION SELECT 1 FROM ebay_parcels WHERE order_id=?", [existing.order_id, existing.order_id])) {
+        return res.status(409).json({ error: "Keep the booked sale and reconcile adjustments in Sales." });
+      }
       const changes = runInImmediateTransaction(() => {
         const result = run("DELETE FROM sales WHERE id = ?", [req.params.id]);
         if (existing.order_id) {

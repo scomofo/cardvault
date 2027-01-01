@@ -17,6 +17,13 @@ const CV_FIELDS = [
   { v: "costBasis", l: "Cost $" },
   { v: "type", l: "Type" },
   { v: "binder", l: "Binder" },
+  { v: "storageLocation", l: "Storage location" },
+  { v: "acquisitionDate", l: "Acquisition date" },
+  { v: "acquisitionSource", l: "Acquisition source" },
+  { v: "serialNumber", l: "Serial number" },
+  { v: "grade", l: "Grade" },
+  { v: "gradingCompany", l: "Grader" },
+  { v: "certNumber", l: "Certification number" },
   { v: "notes", l: "Notes" },
   { v: "parallel", l: "Parallel" },
   { v: "rarity", l: "Rarity" },
@@ -30,10 +37,17 @@ const AUTO_DETECT = {
   set: /^(card\s*)?set$|^edition$|^series$/i,
   year: /^year$|^season$/i,
   number: /^(card\s*)?#?num(ber)?$|^card\s*#$/i,
-  condition: /^cond(ition)?$|^grade$/i,
+  condition: /^cond(ition)?$/i,
+  gradingCompany: /^(grading company|grader)$/i,
+  grade: /^grade$/i,
+  certNumber: /^(cert(ification)?( number)?|cert #)$/i,
+  serialNumber: /^serial( number)?$/i,
+  storageLocation: /^(storage( location)?|location)$/i,
+  acquisitionDate: /^(acquisition date|purchase date|acquired)$/i,
+  acquisitionSource: /^(acquisition source|acquired from)$/i,
   costBasis: /^cost(\s*basis)?$|^(purchase|buy)\s*price$|^paid$/i,
   type: /^type$|^category$/i,
-  binder: /^binder$|^storage$|^location$/i,
+  binder: /^binder$/i,
   notes: /^notes?$|^comments?$|^remarks?$/i,
   parallel: /^parallel$|^variant$|^variety$/i,
   playerName: /^player(\s*name)?$/i,
@@ -50,16 +64,20 @@ function autoDetect(header) {
 }
 
 function buildItem(row, headers, mapping) {
-  const item = { id: uid(), status: "inventory", condition: "near_mint", type: "sports", listedOn: [] };
+  const item = { id: uid(), status: "inventory", condition: "", conditionKnown: false, costBasisKnown: false, type: "sports", listedOn: [] };
   headers.forEach((h, i) => {
     const field = mapping[h];
     if (!field) return;
     const val = (row[i] || "").trim();
     if (!val) return;
     if (field === "costBasis") {
-      item.costBasis = parseFloat(val.replace(/[$,]/g, "")) || 0;
+      const cleaned = val.replace(/[$,]/g, "").trim();
+      const amount = cleaned ? Number(cleaned) : NaN;
+      item.costBasisKnown = Number.isFinite(amount) && amount >= 0;
+      if (item.costBasisKnown) item.costBasis = amount;
     } else {
       item[field] = val;
+      if (field === "condition") item.conditionKnown = true;
     }
   });
   return item;

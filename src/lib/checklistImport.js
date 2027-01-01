@@ -96,6 +96,11 @@ export function parseChecklist(text, { set, year } = {}) {
   if (text.includes("\0")) throw new Error("Save the checklist as UTF-8 CSV, TSV or JSON first.");
   const source = text.replace(/^\uFEFF/, "").replace(/^(?:[ \t]*[\r\n])+/, "");
   const rows = ["[", "{"].includes(source.trimStart()[0]) ? readJson(source) : readTable(source);
+  return normalizedChecklist(rows, { set, year });
+}
+
+export function normalizedChecklist(rows, { set, year } = {}) {
+  if (!Array.isArray(rows)) throw new Error("Choose a nonempty checklist.");
   if (rows.length > MAX_ROWS) throw new Error(tooMany);
   const cards = [], seen = new Set(), defaults = { set: clean(set), year: clean(year) };
   let skipped = 0, duplicates = 0;

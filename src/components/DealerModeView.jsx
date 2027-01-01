@@ -1,23 +1,19 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useData } from "../lib/DataContext";
+import EbayExport from "./EbayExport";
 import { useToast } from "./Toast";
 import { CONDITIONS, DEALER_EXPORT_PLATFORMS, TYPES } from "../lib/constants";
+import { cardEstimate, knownCost, summarizeCatalog } from "../lib/valuation";
+import { csvCell } from "../lib/ebayCsv";
 import { fmtShort, condOf } from "../lib/utils";
-import { automationAPI, marketplacesAPI } from "../lib/api";
-
-function escapeCsv(value) {
-  if (value == null) return "";
-  const str = String(value);
-  if (/[",\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
-  return str;
-}
+import { automationAPI, marketplacesAPI, itemsAPI, listingsAPI } from "../lib/api";
 
 function buildDealerExportCsv(rows) {
   const header = ["Title", "Price", "Shipping", "Condition", "Format"];
   const lines = [header.join(",")];
   for (const row of rows) {
     lines.push(
-      [row.title, row.price, row.shipping, row.condition, row.format].map(escapeCsv).join(","),
+      [row.title, row.price, row.shipping, row.condition, row.format].map(csvCell).join(","),
     );
   }
   return lines.join("\n");
@@ -59,14 +55,14 @@ function daysSince(dateStr) {
 }
 
 function quickPrice(card) {
-  const est = card.priceEstimate || {};
-  return Number(est.mid || card.market_price || card.suggested_listing_price || 0);
+  return cardEstimate(card) ?? 0;
 }
 
 export default function DealerModeView() {
-  const { catalog, setCatalog, listings, setListings, useServer } = useData();
+  const { catalog, setCatalog, listings, hydrateCollections, useServer, flushSync } = useData();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [reviewingEbay, setReviewingEbay] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [submittingHandoff, setSubmittingHandoff] = useState(false);
 
@@ -80,6 +76,8 @@ export default function DealerModeView() {
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [editPrice, setEditPrice] = useState("");
+  const [page, setPage] = useState(0);
+  useEffect(() => { setPage(0); }, [filterType, filterStatus, filterCond, search, sortKey, sortDir]);
 
   // Filter + sort
   const filtered = useMemo(() => {
@@ -112,7 +110,7 @@ export default function DealerModeView() {
     const totalValue = inv.reduce((s, c) => s + quickPrice(c), 0);
     const totalCost = inv.reduce((s, c) => s + (Number(c.costBasis) || 0), 0);
     const aging = inv.filter((c) => daysSince(c.createdAt) > 60).length;
-    return { count: inv.length, totalValue, totalCost, potentialProfit: totalValue - totalCost, aging };
+    return { count: inv.length, totalValue, totalCost, potentialProfit: summarizeCatalog(inv).gain, aging };
   }, [catalog]);
 
   const selectedCards = useMemo(
@@ -185,33 +183,14 @@ export default function DealerModeView() {
     if (cards.length === 0) { toast.error("Select cards first"); return; }
     setBusy(true);
     try {
+      if (!useServer || (await flushSync()).pendingCount) throw new Error("Connect and finish syncing before creating drafts.");
       const itemIds = cards.map((c) => c.id);
       const result = await automationAPI.generateListings({ itemIds, platform: exportPlatform });
       const drafts = Array.isArray(result?.drafts) ? result.drafts : [];
-      const generated = drafts.length || itemIds.length;
-      const listedPlatformsByCardId = new Map();
-      drafts.forEach((draft) => {
-        if (!draft?.card_id || !draft?.platform) return;
-        const existing = listedPlatformsByCardId.get(draft.card_id) || [];
-        listedPlatformsByCardId.set(draft.card_id, [...existing, draft.platform]);
-      });
-      if (drafts.length > 0) {
-        setListings((prev) => {
-          const existingIds = new Set(prev.map((listing) => listing.id));
-          const freshDrafts = drafts.filter((draft) => !existingIds.has(draft.id));
-          return freshDrafts.length > 0 ? [...freshDrafts, ...prev] : prev;
-        });
-      }
-      setCatalog((prev) => prev.map((card) => (
-        itemIds.includes(card.id)
-          ? {
-              ...card,
-              status: "listed",
-              listedOn: Array.from(new Set([...(card.listedOn || []), ...(listedPlatformsByCardId.get(card.id) || [exportPlatform])])),
-            }
-          : card
-      )));
-      toast.success(generated + " listings generated server-side");
+      if (!drafts.length) { toast.info("No eligible copies. Check existing listings and group drafts."); return; }
+      const [saved, refreshed] = await Promise.all([itemsAPI.list(), listingsAPI.list()]);
+      hydrateCollections({ catalog: saved, listings: refreshed });
+      toast.success(`${drafts.length} draft(s) created. Review them in Sales before publishing.`);
     } catch (error) {
       toast.error("Batch listing failed: " + error.message);
     } finally {
@@ -223,6 +202,10 @@ export default function DealerModeView() {
     const cards = selectedCards;
     if (cards.length === 0) { toast.error("Select cards first"); return; }
 
+    if (useServer && exportPlatform === "ebay") {
+      setReviewingEbay(!reviewingEbay);
+      return;
+    }
     if (useServer) {
       if (selectedListingIds.length === 0) {
         toast.error(`No exportable ${exportPlatformLabel} listings selected. Generate listings first.`);
@@ -249,8 +232,8 @@ export default function DealerModeView() {
 
     const rows = cards.map((c) => ({
       title: [c.year, c.name, c.set, c.number ? "#" + c.number : ""].filter(Boolean).join(" "),
-      price: quickPrice(c) || 0.99,
-      shipping: 4.99,
+      price: c.suggestedListingPrice || "",
+      shipping: "",
       condition: c.condition,
       format: "fixed",
     }));
@@ -284,7 +267,7 @@ export default function DealerModeView() {
   function saveInlinePrice(id) {
     const price = parseFloat(editPrice);
     if (isNaN(price) || price < 0) { toast.error("Invalid price"); return; }
-    setCatalog((prev) => prev.map((c) => c.id === id ? { ...c, suggested_listing_price: price } : c));
+    setCatalog((prev) => prev.map((c) => c.id === id ? { ...c, suggestedListingPrice: price } : c));
     setEditingId(null);
     setEditPrice("");
   }
@@ -299,7 +282,7 @@ export default function DealerModeView() {
     filterBar: { display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" },
     select: { background: "#2a2a4a", color: "#e5e7eb", border: "1px solid #3a3a5a", borderRadius: 6, padding: "6px 10px", fontSize: 13 },
     searchInput: { background: "#2a2a4a", color: "#e5e7eb", border: "1px solid #3a3a5a", borderRadius: 6, padding: "6px 12px", fontSize: 13, flex: "1 1 200px" },
-    actions: { display: "flex", gap: 8, marginBottom: 16 },
+    actions: { display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 },
     btn: { background: "#c9a96e", color: "#1a1a2e", border: "none", borderRadius: 6, padding: "8px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer" },
     btnOutline: { background: "transparent", color: "#c9a96e", border: "1px solid #c9a96e", borderRadius: 6, padding: "8px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer" },
     table: { width: "100%", borderCollapse: "collapse", fontSize: 13 },
@@ -330,7 +313,7 @@ export default function DealerModeView() {
           <div style={s.statValue}>{fmtShort(stats.totalCost)}</div>
         </div>
         <div style={s.stat}>
-          <div style={s.statLabel}>Potential Profit</div>
+          <div style={s.statLabel}>Est. gain · priced with cost</div>
           <div style={{ ...s.statValue, color: stats.potentialProfit >= 0 ? "#5a9e6f" : "#ef4444" }}>{fmtShort(stats.potentialProfit)}</div>
         </div>
         <div style={s.stat}>
@@ -358,7 +341,7 @@ export default function DealerModeView() {
       {/* Action Buttons */}
       <div style={s.actions}>
         <button style={s.btn} onClick={batchListSelected} disabled={selected.size === 0 || busy}>
-          {busy ? "Listing..." : `List Selected (${selected.size})`}
+          {busy ? "Preparing..." : `Create drafts (${selected.size})`}
         </button>
         {useServer && (
           <select style={s.select} value={exportPlatform} onChange={(e) => setExportPlatform(e.target.value)} disabled={exporting || submittingHandoff}>
@@ -366,7 +349,7 @@ export default function DealerModeView() {
           </select>
         )}
         <button style={s.btnOutline} onClick={exportSelected} disabled={selected.size === 0 || exporting || submittingHandoff}>
-          {exporting ? "Exporting..." : useServer ? `Export ${exportPlatformLabel} CSV` : "Export CSV"}
+          {exporting ? "Exporting..." : useServer && exportPlatform === "ebay" ? reviewingEbay ? "Close eBay review" : "Review eBay CSV" : useServer ? `Export ${exportPlatformLabel} CSV` : "Export CSV"}
         </button>
         {useServer && isHandoffPlatform && (
           <button style={s.btnOutline} onClick={submitSelectedHandoffs} disabled={selected.size === 0 || exporting || submittingHandoff}>
@@ -379,12 +362,19 @@ export default function DealerModeView() {
         <span style={{ color: "#6b7280", fontSize: 12, alignSelf: "center", marginLeft: "auto" }}>
           {useServer && isHandoffPlatform && selected.size > 0
             ? `${selectedHandoffListingIds.length}/${selected.size} handoff listings`
-            : useServer && selected.size > 0
+            : useServer && exportPlatform !== "ebay" && selected.size > 0
             ? `${selectedListingIds.length}/${selected.size} exportable`
             : `${filtered.length} of ${catalog.length} cards`}
         </span>
       </div>
 
+      {useServer && exportPlatform === "ebay" && reviewingEbay && selected.size > 0 &&
+        <EbayExport selectedIds={selected} />}
+      {filtered.length > 100 && <div className="collection-pager">
+        <button className="chip" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+        Page {page + 1} of {Math.ceil(filtered.length / 100)}
+        <button className="chip" disabled={(page + 1) * 100 >= filtered.length} onClick={() => setPage(page + 1)}>Next</button>
+      </div>}
       {/* Table */}
       <div style={{ overflowX: "auto" }}>
         <table style={s.table}>
@@ -393,7 +383,7 @@ export default function DealerModeView() {
               <th style={s.th}><input type="checkbox" style={s.checkbox} checked={allFilteredSelected} onChange={selectAll} /></th>
               {SORT_KEYS.map((sk) => (
                 <th key={sk.v} style={s.th} onClick={() => handleSort(sk.v)}>
-                  {sk.l} {sortKey === sk.v ? (sortDir === 1 ? " ▲" : " ▼") : ""} 
+                  {sk.l} {sortKey === sk.v ? (sortDir === 1 ? " ▲" : " ▼") : ""}
                 </th>
               ))}
               <th style={s.th}>Set</th>
@@ -403,22 +393,22 @@ export default function DealerModeView() {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((card) => {
+            {filtered.slice(page * 100, page * 100 + 100).map((card) => {
               const age = daysSince(card.createdAt);
               const value = quickPrice(card);
-              const cost = Number(card.costBasis) || 0;
-              const profit = value - cost;
+              const cost = knownCost(card);
+              const profit = cost != null && cardEstimate(card) != null ? value - cost : null;
               const cond = condOf(card.condition);
               return (
                 <tr key={card.id} style={{ background: selected.has(card.id) ? "#2a2a4a" : "transparent" }}>
                   <td style={s.td}><input type="checkbox" style={s.checkbox} checked={selected.has(card.id)} onChange={() => toggleSelect(card.id)} /></td>
                   <td style={s.td}>{card.name || "-"}</td>
-                  <td style={{ ...s.td, ...s.profit, color: profit >= 0 ? "#5a9e6f" : "#ef4444" }}>{fmtShort(value)}</td>
-                  <td style={{ ...s.td, ...s.profit, color: profit >= 0 ? "#5a9e6f" : "#ef4444" }}>{fmtShort(profit)}</td>
+                  <td style={{ ...s.td, ...s.profit, color: profit >= 0 ? "#5a9e6f" : "#ef4444" }}>{cardEstimate(card) != null ? fmtShort(value) : "—"}</td>
+                  <td style={{ ...s.td, ...s.profit, color: profit >= 0 ? "#5a9e6f" : "#ef4444" }}>{profit != null ? fmtShort(profit) : "—"}</td>
                   <td style={s.td}>
                     <span style={age > 60 ? s.aging : {}}>{age}d</span>
                   </td>
-                  <td style={s.td}>{fmtShort(cost)}</td>
+                  <td style={s.td}>{cost != null ? fmtShort(cost) : "—"}</td>
                   <td style={s.td}>{card.set || "-"}</td>
                   <td style={s.td}><span style={{ color: cond.c }}>{cond.s}</span></td>
                   <td style={s.td}>{card.status || "inventory"}</td>
@@ -429,8 +419,8 @@ export default function DealerModeView() {
                         <button style={{ ...s.btn, padding: "2px 8px", marginLeft: 4, fontSize: 11 }} onClick={() => saveInlinePrice(card.id)}>OK</button>
                       </span>
                     ) : (
-                      <span style={{ cursor: "pointer" }} onClick={() => { setEditingId(card.id); setEditPrice(String(value || "")); }}>
-                        {value > 0 ? fmtShort(value) : "-"} 
+                      <span style={{ cursor: "pointer" }} onClick={() => { setEditingId(card.id); setEditPrice(String(card.suggestedListingPrice || value || "")); }}>
+                        {card.suggestedListingPrice > 0 ? fmtShort(card.suggestedListingPrice) : "Set price"}
                       </span>
                     )}
                   </td>

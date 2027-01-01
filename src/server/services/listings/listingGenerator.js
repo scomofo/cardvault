@@ -6,14 +6,14 @@ import { buildItemSpecifics } from "./itemSpecificsBuilder.js";
 
 function getLatestRecommendation(itemId) {
   return get(
-    `SELECT * FROM pricing_recommendations WHERE item_id = ? ORDER BY created_at DESC LIMIT 1`,
+    `SELECT * FROM supported_prices WHERE item_id = ? ORDER BY created_at DESC LIMIT 1`,
     [itemId],
   );
 }
 
 function determinePrice(item, strategy) {
   const recommendation = all(
-    `SELECT * FROM pricing_recommendations WHERE item_id = ? ORDER BY created_at DESC`,
+    `SELECT * FROM supported_prices WHERE item_id = ? ORDER BY created_at DESC`,
     [item.id],
   ).find((row) => row.strategy === strategy) || getLatestRecommendation(item.id);
 
@@ -21,12 +21,14 @@ function determinePrice(item, strategy) {
     return Number((recommendation.recommended_price_cents / 100).toFixed(2));
   }
 
+  // Old versions copied simulated prices and asking prices into legacy
+  // scalar fields. Do not quote those fields after excluding their source.
+  if (get("SELECT 1 FROM price_snapshots WHERE item_id=? LIMIT 1", [item.id])) return 0;
   return (
     item.suggested_listing_price ||
     item.market_price ||
     item.last_comp_price ||
-    item.cost_basis * 1.5 ||
-    0.99
+    0
   );
 }
 
@@ -56,8 +58,9 @@ export function generateListingDrafts({
 
   for (const itemId of itemIds) {
     const item = get("SELECT * FROM user_items WHERE id = ?", [itemId]);
-    if (!item) continue;
-    if (item.sale_status === "sold") continue;
+    if (!item || item.sale_status === "sold" || item.sold_at || item.status !== "inventory" ||
+        ["group_draft", "listed", "active"].includes(item.listing_status)) continue;
+    if (get("SELECT id FROM listings WHERE card_id=? AND status!='ended' LIMIT 1", [item.id])) continue;
 
     const title = buildListingTitle(item);
     const description = buildListingDescription(item);
@@ -98,8 +101,7 @@ export function generateListingDrafts({
 
     run(
       `UPDATE user_items
-       SET status = CASE WHEN status = 'inventory' THEN 'listed' ELSE status END,
-           listing_status = 'draft',
+       SET listing_status = 'draft',
            suggested_listing_price = COALESCE(NULLIF(suggested_listing_price, 0), ?),
            updated_at = datetime('now')
        WHERE id = ?`,

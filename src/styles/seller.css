@@ -68,3 +68,39 @@
   .seller-prepare-row > .btn { justify-self: end; }
   .seller-save-bar > .btn { width: 100%; }
 }
+
+.vault-overview {
+  margin: 18px 0 20px;
+  padding: clamp(16px, 3vw, 30px);
+  border: 1px solid #3a5070;
+  border-radius: var(--radius-xl);
+  background: radial-gradient(ellipse at 95% 20%, #47367366, transparent 54%), linear-gradient(118deg, #1b304d, #121b2d 70%);
+}
+.vault-overview-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 27%); gap: 8px; align-items: center; }
+.vault-caption { color: #9fcfff; font-size: .8rem; font-weight: 700; letter-spacing: .04em; }
+.vault-overview h1 { margin: 6px 0; font: 700 clamp(1.7rem, 4vw, 2.8rem)/1.13 var(--font-display); overflow-wrap: anywhere; }
+.vault-overview p { margin: 8px 0; font-size: .95rem; color: #bed0e6; }
+.vault-gain { display: block; }
+.vault-stack { width: 100%; max-width: 190px; justify-self: end; filter: drop-shadow(0 8px 9px #040b1866); }
+.vault-overview .seller-shortcuts { margin-top: 14px; gap: 8px; }
+.seller-heading h2 { font: 650 1.35rem var(--font-display); margin: 0; }
+.seller-heading + .seller-stages { margin-top: 8px; }
+.seller-pager { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; padding: 8px 0 12px; }
+.seller-pager .inp { flex: 1 1 230px; min-width: 0; }
+.seller-pager span { margin-right: auto; font-size: .875rem; color: var(--tx2); }
+@media (max-width: 600px) {
+  .vault-overview .seller-shortcuts .btn { flex: 1 1 100%; }
+  .vault-overview .seller-shortcuts .btn-ghost { min-height: 34px; }
+  .vault-overview p { font-size: .87rem; }
+  .seller-stage { padding: 12px; }
+  .seller-stage strong { font-size: 1.4rem; }
+}
+
+.server-backups { border-bottom: 1px solid var(--brd2); padding-bottom: 12px; margin-bottom: 16px; overflow-wrap: anywhere; }
+.server-backups p { font-size: 13px; line-height: 1.55; color: var(--tx2); margin: 8px 0; }
+.server-backups h4, .server-backups + h4 { margin: 14px 0 8px; }
+.server-backups label { display: flex; gap: 8px; align-items: center; padding-top: 8px; }
+.server-backups input { width: 18px; height: 18px; }
+.server-backups select { width: 100%; margin-top: 14px; }
+.server-backups summary { cursor: pointer; padding-top: 14px; }
+.server-backups p[role=alert] { color: var(--red); }

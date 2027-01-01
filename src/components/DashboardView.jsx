@@ -31,6 +31,7 @@ function MiniList({ title, rows, formatter = (value) => value }) {
 export default function DashboardView({ onNavigate }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [autoRunning, setAutoRunning] = useState({});
   const [autoResults, setAutoResults] = useState({});
   const refreshDashboard = async () => {
@@ -53,6 +54,7 @@ export default function DashboardView({ onNavigate }) {
   };
 
   useEffect(() => {
+    if (!expanded) return;
     let cancelled = false;
     loadDashboardState(dashboardAPI)
       .then((result) => {
@@ -68,7 +70,7 @@ export default function DashboardView({ onNavigate }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [expanded]);
 
   const kpis = data?.kpis || {};
   const performance = data?.performance || {};
@@ -81,7 +83,7 @@ export default function DashboardView({ onNavigate }) {
       <SellerHome onNavigate={onNavigate} />
 
       <SetupWizard />
-      <details className="seller-insights">
+      <details className="seller-insights" onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary>Collection insights and advanced tools</summary>
         {loading ? <Skeleton h={120} /> : !data ? <p className="text-xs text-dim">Collection insights are unavailable. Your selling workspace above uses your saved cards and orders.</p> : <>
       {nextAction && (
@@ -116,7 +118,7 @@ export default function DashboardView({ onNavigate }) {
           <div className="stat-item">
             <div className="lbl" style={{ margin: 0 }}>Monthly Profit</div>
             <div className="stat-value text-grn">{fmtShort(kpis.monthlyProfit)}</div>
-            <div className="stat-sub">{fmtShort(kpis.monthlySales)} sales</div>
+            <div className="stat-sub">{fmtShort(kpis.monthlySales)} sales{Boolean(kpis.pendingSettlements) && ` · ${kpis.pendingSettlements} awaiting settlement`}</div>
           </div>
           <div className="stat-item">
             <div className="lbl" style={{ margin: 0 }}>Ship Now</div>

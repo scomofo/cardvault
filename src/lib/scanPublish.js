@@ -9,18 +9,10 @@ const MARKETPLACE_LABELS = {
 
 const HANDOFF_MARKETPLACES = new Set(["comc", "consignment"]);
 
-// Decide whether "Save + List" should hit the real marketplace pipeline.
-// eBay is the only live-API path and only worth offering when connected —
-// the server silently falls back to a local stub otherwise. COMC/consignment
-// publishes create a real handoff channel, so they're always worth queueing
-// in server mode. Everything else stays a locally tracked listing.
-export function getPublishTarget(platform, { useServer = false, ebayConnected = false } = {}) {
+// An eBay connection never authorizes creating an unchecked listing.
+export function getPublishTarget(platform, { useServer = false } = {}) {
   if (!useServer) return null;
-  if (platform === "ebay") {
-    return ebayConnected
-      ? { marketplace: "ebay", label: MARKETPLACE_LABELS.ebay, mode: "live" }
-      : null;
-  }
+  if (platform === "ebay") return { marketplace: "ebay", label: "eBay", mode: "review" };
   if (HANDOFF_MARKETPLACES.has(platform)) {
     return { marketplace: platform, label: MARKETPLACE_LABELS[platform], mode: "handoff" };
   }
@@ -42,6 +34,7 @@ export function summarizePublishOutcome(channel, { marketplace, label, listingId
     return { type: "error", message: `No publish result returned from ${label}` };
   }
   const status = String(channel.status).toLowerCase();
+  if (marketplace === "shopify" && status === "draft") return { type: "info", message: "Shopify draft prepared for CSV export. No live listing was created." };
   if (isStubChannel(channel, { marketplace, listingId })) return { type: "warning", message: `Listing saved, but ${label} isn't connected — nothing was pushed live. Connect ${label} in Settings, then publish from Sales.` };
   if (["publish_unknown", "needs_review", "publishing", "failed", "handoff_exception"].includes(status)) {
     return { type: "warning", message: `${label}: ${status.replace(/_/g, " ")} — review the marketplace before retrying.` };
@@ -93,21 +86,27 @@ export function applyChannelToListing(listing, channel) {
   return updated;
 }
 
-// Publish a freshly scanned card: the item must exist server-side before the
-// listing (POST /api/listings 404s on a missing card_id), and the listing must
-// exist before publish. Both creates are idempotent upserts, so the sync
-// engine's later debounced creates for the same records are harmless.
-export async function publishScanListing({
-  itemsAPI,
-  listingsAPI,
-  marketplacesAPI,
-  item,
-  listingRecord,
-  marketplace,
-}) {
-  if (item) {
-    await itemsAPI.create(item);
+// A failed save must retain the editor, photos and stable IDs for retry.
+export async function finishScanSave(save, reset) {
+  const saved = await save();
+  if (saved) reset();
+  return saved;
+}
+
+// The card is already saved. Save the listing exactly once. Only a partner
+// handoff can be queued here. All real eBay creates require reviewed content.
+export async function saveScanDraft({ listing, listingsAPI, marketplacesAPI, hydrate, navigate }) {
+  const saved = await listingsAPI.create(listing);
+  hydrate(saved);
+  const target = getPublishTarget(saved.platform, { useServer: true });
+  if (target?.mode === "handoff" && listingLifecycle(saved) === "draft") {
+    const channel = await marketplacesAPI.publish({ listingId: saved.id, marketplace: target.marketplace });
+    hydrate(applyChannelToListing(saved, channel));
+    return summarizePublishOutcome(channel, { ...target, listingId: saved.id });
   }
-  await listingsAPI.create(listingRecord);
-  return marketplacesAPI.publish({ listingId: listingRecord.id, marketplace });
+  if (target?.mode === "review") {
+    navigate?.({ view: "sales", focus: { type: "listing", id: saved.id } });
+    return { type: "info", message: "Saved to Sales. Check and approve your eBay draft there." };
+  }
+  return { type: "info", message: "Tracking draft saved in Sales. Nothing has been published." };
 }

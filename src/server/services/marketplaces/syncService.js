@@ -1,3 +1,4 @@
+import { saleCost } from "../saleCost.js";
 import { all, get, run, runInImmediateTransaction } from "../../database.js";
 import { uid } from "../../routes/shared.js";
 import { getMarketplaceAdapter, listSupportedMarketplaces } from "../../integrations/marketplaces/marketplaceRegistry.js";
@@ -149,16 +150,17 @@ function extractMarketplaceOrderMetadata(synced) {
   };
 }
 
+
 function updateExistingSyncedSale(saleId, metadata, costBasis, marketplace) {
   run(
     `UPDATE sales
      SET platform = COALESCE(?, platform),
          buyer_handle = COALESCE(?, buyer_handle),
          sale_price = COALESCE(?, sale_price),
-         cost_basis = COALESCE(?, cost_basis),
+         cost_basis = ?,
          tax_collected = COALESCE(?, tax_collected),
          payout_amount = COALESCE(?, payout_amount),
-         net_profit = COALESCE(?, net_profit)
+         net_profit = ?
      WHERE id = ?`,
     [
       marketplace,
@@ -174,17 +176,17 @@ function updateExistingSyncedSale(saleId, metadata, costBasis, marketplace) {
 }
 
 function insertSyncedSale(listing, channel, synced, metadata) {
-  if (!listing.sold_price && synced.status !== "sold") return null;
+  if (synced.status !== "sold" || (channel.marketplace === "shopify" && !metadata.externalOrderId)) return null;
   const saleId = uid();
   const item = listing.card_id
-    ? get(`SELECT id, cost_basis FROM user_items WHERE id = ?`, [listing.card_id])
+    ? get(`SELECT id, cost_basis, cost_basis_known, price_estimate FROM user_items WHERE id = ?`, [listing.card_id])
     : null;
-  const costBasis = Number(item?.cost_basis || 0);
+  const costBasis = saleCost(item);
   const salePrice = Number(metadata.salePrice ?? listing.sold_price ?? listing.start_price ?? 0);
   const shippingCost = Number(listing.shipping || 0);
   const taxCollected = Number(metadata.taxCollected ?? 0);
   const payoutAmount = Number(metadata.payoutAmount ?? salePrice);
-  const netProfit = roundCurrency(payoutAmount - costBasis - shippingCost);
+  const netProfit = costBasis == null ? null : roundCurrency(payoutAmount - costBasis - shippingCost);
   metadata.netProfit = netProfit;
   const inserted = run(
     `INSERT INTO sales
@@ -300,7 +302,7 @@ function ensureOrderForSyncedSale(listing, sale, synced, metadata) {
 function markItemSoldFromMarketplaceSync(listing, sale, synced) {
   if (synced.status !== "sold" || !listing.card_id) return;
 
-  const profitRealized = Number(sale?.net_profit ?? sale?.payout_amount ?? sale?.sale_price ?? 0);
+  const profitRealized = sale?.net_profit ?? null;
   run(
     `UPDATE user_items
      SET status = 'sold',

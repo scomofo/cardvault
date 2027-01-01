@@ -4,6 +4,14 @@
  */
 export function createReferenceTables(db) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS shared_checklists (
+      name TEXT PRIMARY KEY,
+      version TEXT NOT NULL UNIQUE,
+      count INTEGER NOT NULL,
+      cards TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS leagues (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,

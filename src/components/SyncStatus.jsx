@@ -5,7 +5,7 @@ import { useToast } from "./Toast";
 export default function SyncStatus() {
   const {
     syncConflicts = [], pendingCount, retrySync, resolveSyncConflict,
-    syncing, storageError, useServer,
+    syncing, storageError, cacheError, useServer,
   } = useData();
   const [retrying, setRetrying] = useState(false);
   const toast = useToast();
@@ -17,14 +17,14 @@ export default function SyncStatus() {
     const timer = setTimeout(() => setDelayed(true), 1200);
     return () => clearTimeout(timer);
   }, [waiting]);
-  if (useServer && !storageError && !syncConflicts.length && (!waiting || !delayed)) return null;
+  if (useServer && !storageError && !cacheError && !syncConflicts.length && (!waiting || !delayed)) return null;
 
   const retry = async () => {
     setRetrying(true);
     try {
       const result = await retrySync();
       if (!result.useServer) toast.warning("Still offline. Check the server connection.");
-      else if (result.pendingCount || result.storageError) toast.warning("Some changes still need attention.");
+      else if (result.pendingCount || result.storageError || result.cacheError) toast.warning("Some changes still need attention.");
       else toast.success("Up to date");
     } catch (error) { toast.error(error.message); }
     finally { setRetrying(false); }
@@ -33,6 +33,7 @@ export default function SyncStatus() {
   return (
     <aside className="card mb-12 text-xs" role="status">
       {storageError && <p className="text-red">Device storage failed. Keep this page open and back up your changes.</p>}
+      {cacheError && <p>Offline copy unavailable. Free device storage and retry sync. Server confirmations still apply.</p>}
       {!useServer && <p>Working from this device. Reconnect to sync changes.</p>}
       {pendingCount > 0 && <p>{pendingCount} unsynced {pendingCount === 1 ? "change" : "changes"}</p>}
       {syncConflicts.length > 0 && <details>

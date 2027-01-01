@@ -242,9 +242,9 @@ export function registerMarketplaceRoutes(app) {
     try {
       const { marketplace, listingIds, exportType } = req.body;
       if (!marketplace) return res.status(400).json({ error: "marketplace required" });
-      res.json(exportListingsForMarketplace({ marketplace, listingIds: listingIds || [], exportType: exportType || "csv" }));
+      res.json(exportListingsForMarketplace({ marketplace, review: req.body.review, listingIds: listingIds || [], exportType: exportType || "csv" }));
     } catch (error) {
-      res.status(500).json({ error: error.message });
+      res.status(String(req.body.marketplace).toLowerCase() === "ebay" ? 400 : 500).json({ error: error.message });
     }
   });
 }

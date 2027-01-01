@@ -4,8 +4,9 @@ import { useToast } from "../components/Toast";
 import { useFeeModels } from "./useFeeModels";
 import { batchDraftStore as store } from "../lib/batchDraftPersistence";
 import { newDraftEntry, inventoryBlockedReason, applyDraftIdentification, draftReadiness } from "../lib/batchDraft";
+import { groupPayload, photoPairs, shareIntake, resumeIntake, uploadIntakePhotos, switchBatch } from "../lib/batchIntake";
 import { saveDraftSelection } from "../lib/batchDraftSave";
-import { loadImage, saveImage, loadData, saveData } from "../lib/storage";
+import { loadImage, saveImage } from "../lib/storage";
 import { prepareImageForAi } from "../lib/imageForAi";
 import { identifyFromPhotos } from "../lib/identifyFromPhotos";
 import { aiVisualSearch, researchCard } from "../lib/ai";
@@ -14,7 +15,7 @@ import { runPriceChecks } from "../lib/priceChecks";
 import { useAutoIdentify } from "./useAutoIdentify";
 import { createIdentificationQueue, needsIdentification } from "../lib/identificationQueue";
 import { editIdentityField, replaceEntryPhoto } from "../lib/cardIdentification";
-import { imagesAPI, itemsAPI, listingsAPI } from "../lib/api";
+import { imagesAPI, batchIntakeAPI, listingsAPI } from "../lib/api";
 import { appendCapture, configureStorageSequence, applyBatchDefaults } from "../lib/storageSequence";
 import { readSetLock } from "../lib/setLock";
 import { computeDHash } from "../lib/phash";
@@ -23,6 +24,7 @@ import { mapPool } from "../lib/pool";
 // AI identify calls are network-bound (vision + web search per card); a small
 // pool keeps a batch moving without hammering the proxy rate limit.
 const IDENTIFY_CONCURRENCY = 3;
+const transfer = { store, images: imagesAPI, api: batchIntakeAPI, load: loadImage, save: saveImage };
 
 const fileData = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader(); reader.onload = () => resolve(reader.result);
@@ -75,7 +77,7 @@ export function useBatchDraft() {
     return edit((session) => ({ ...session, entries: session.entries.map((entry) => {
       if (entry.id !== id || entry.stage === "saved") return entry;
       return { ...entry, ...updates, error: null,
-        ...(updates.disposition === "sell" ? { groupHold: null } : {}),
+        ...(updates.disposition && updates.disposition !== "lot" ? { groupHold: null } : {}),
         ...(Object.hasOwn(updates, "storageLocation") ? { storageLocationEdited: true } : {}),
         ...(Object.hasOwn(updates, "price") ? { estimatedPrice: null, priceEdited: true } : {}) };
     }) }));
@@ -99,47 +101,115 @@ export function useBatchDraft() {
     return true;
   }
 
+  function requireConnected() {
+    if (!current.current.data.useServer) throw new Error("Reconnect to the collection server first.");
+    if (queue.getSnapshot().pending) throw new Error("Wait for identification to finish or stop it first.");
+  }
+
+  async function startSave() {
+    const session = store.getSnapshot().session;
+    if (!session.sharedVersion) return session;
+    // Claim the server revision first. A stale device cannot issue card writes.
+    requireConnected();
+    return shareIntake(transfer);
+  }
+
+  async function finishSave() {
+    if (!store.getSnapshot().session.sharedVersion) return;
+    try { await shareIntake(transfer); }
+    catch (error) { current.current.toast.error("Cards saved. The shared batch needs an update. " + error.message); }
+  }
+
   async function persistDraft(payload, entry) {
     const { data: latest } = current.current;
+    const { session } = store.getSnapshot();
     if (latest.loading) throw new Error("Inventory is still loading");
-    let serverItem = null;
     if (latest.useServer) {
-      try { serverItem = await itemsAPI.get(entry.itemId); }
-      catch (error) { if (error.status !== 404) throw error; }
+      await uploadIntakePhotos([entry], transfer, session.sharedPhotos);
+      payload.sharedVersion = session.sharedVersion;
+      const result = payload.draft ? await listingsAPI.createDraft(payload) : await batchIntakeAPI.keep(payload);
+      const patch = { catalog: [result.item] };
+      if (result.listing) patch.listings = [result.listing];
+      latest.hydrateCollections(patch, { merge: true });
+      return result;
     }
-    // Local and server image storage are distinct; mirror real photos before DB writes.
+    if (session.sharedVersion) throw new Error("Reconnect to check the shared batch before saving.");
     for (const id of [entry.frontImgId, entry.backImgId]) {
-      const image = await loadImage(id);
-      if (latest.useServer && image && !serverItem && entry.source === "photo") await imagesAPI.upload(id, image);
-      if (!latest.useServer && !image) throw new Error("A photo is not available offline. Reconnect before saving.");
+      if (id && !await loadImage(id)) throw new Error("A photo is not available offline. Reconnect before saving.");
     }
-    let result;
-    if (latest.useServer) result = await listingsAPI.createDraft(payload);
-    else {
-      const catalog = loadData("catalog", latest.catalog), listings = loadData("listings", latest.listings);
-      const existing = catalog.find((card) => card.id === entry.itemId);
-      const prior = listings.find((listing) => listing.id === entry.listingId);
-      if (existing?.status === "sold" || existing?.status === "listed") throw new Error("Card is sold or listed. Review the collection.");
-      if (entry.source === "inventory" && !existing) throw new Error("The selected card no longer exists");
-      if (prior && (prior.status !== "draft" || prior.externalListingId || prior.exportBatchId !== payload.batchId || prior.cardId !== entry.itemId)) throw new Error("This listing changed; review it in Sales");
-      if (listings.some((listing) => listing.cardId === entry.itemId && listing.id !== entry.listingId && listing.status !== "ended")) throw new Error("Card already has a draft or listing");
-      result = { item: existing || { ...payload.item, createdAt: entry.createdAt }, listing: prior || { ...payload.draft, createdAt: new Date().toISOString() } };
-    }
-    // Do not clear the queued entry until BOTH local records and the session checkpoint succeed.
-    if (!saveData("catalog", mergeRecord(loadData("catalog", latest.catalog), result.item)) ||
-        !saveData("listings", mergeRecord(loadData("listings", latest.listings), result.listing))) {
-      throw new Error("Local storage is full. The queued card and stable draft ID have been retained.");
-    }
-    if (latest.useServer) latest.hydrateCollections({ catalog: [result.item], listings: [result.listing] }, { merge: true });
-    else {
-      latest.setCatalog((previous) => mergeRecord(previous, result.item));
-      latest.setListings((previous) => mergeRecord(previous, result.listing));
-    }
-    return result;
+    const existing = latest.catalog.find((card) => card.id === entry.itemId);
+    const prior = latest.listings.find((listing) => listing.id === entry.listingId);
+    if (existing?.status === "sold" || existing?.status === "listed" || existing?.listingStatus === "group_draft") throw new Error("Card is sold, listed or reserved. Review the collection.");
+    if (entry.source === "inventory" && !existing) throw new Error("The selected card no longer exists");
+    if (prior && (!payload.draft || prior.status !== "draft" || prior.externalListingId || prior.exportBatchId !== payload.batchId || prior.cardId !== entry.itemId)) throw new Error("This listing changed. Review it in Sales.");
+    if (latest.listings.some((listing) => listing.cardId === entry.itemId && listing.id !== entry.listingId && listing.status !== "ended")) throw new Error("Card already has a draft or listing");
+    const item = existing || { ...payload.item, createdAt: entry.createdAt };
+    const listing = prior || (payload.draft && { ...payload.draft, createdAt: new Date().toISOString() });
+    if (!existing) latest.setCatalog((previous) => mergeRecord(previous, item));
+    if (listing && !prior) latest.setListings((previous) => mergeRecord(previous, listing));
+    if ((await latest.flushSync()).storageError) throw new Error("Local storage is full. Free space and retry with this batch.");
+    return { item, listing };
   }
 
   return {
     ...snapshot, data, auto, recognition, stopIdentifying, feeRate, patch, identifyProgress, plan, checkingPrice,
+    share: () => report(store.run("Sharing this batch and its photos", async () => {
+      requireConnected();
+      const saved = await shareIntake(transfer);
+      current.current.toast.success("Shared batch saved · revision " + saved.sharedVersion);
+      return saved;
+    })),
+    resume: (id) => report(store.run("Restoring shared photos and review details", async () => {
+      requireConnected();
+      return resumeIntake(id, transfer);
+    })),
+    switchLocal: (index) => {
+      queue.cancel();
+      return edit((session) => {
+        const next = index < 0 ? { version: 1, id: crypto.randomUUID(), defaults: session.defaults,
+          presets: session.presets, entries: [], storageSequence: session.storageSequence, sortRules: session.sortRules } : session.parked[index];
+        return { ...switchBatch(session, next, index), sharedRevision: null };
+      });
+    },
+    disposition: (value) => edit((session) => ({ ...session, entries: session.entries.map((row) =>
+      row.selected && !row.groupHold && row.source === "photo" && row.stage !== "saved" ? { ...row, disposition: value } : row) })),
+    holdSelected: (kind) => edit((session) => {
+      const entries = session.entries.filter((row) => row.selected && row.stage !== "saved" && !row.groupHold && !["keep", "lot"].includes(row.disposition));
+      if (entries.length < 2) throw new Error("Select at least two ungrouped selling cards.");
+      return holdGroup(session, { kind, title: kind === "quantity" ? entries[0].card.name : entries.length + " card lot",
+        members: entries.map((entry) => entry.id) }, crypto.randomUUID());
+    }),
+    editGroup: (id, key, content) => edit((session) => ({ ...session, groupFields: {
+      ...session.groupFields, [id]: { ...session.groupFields?.[id], [key]: content },
+    } })),
+    saveGroup: (group, details) => report(store.run("Saving the group and reserving its copies", async () => {
+      requireConnected();
+      const session = await startSave();
+      const body = groupPayload(session, group, details);
+      const members = session.entries.filter((entry) => entry.groupHold?.id === group.id);
+      await uploadIntakePhotos(members, transfer, session.sharedPhotos);
+      const saved = await batchIntakeAPI.saveGroup(body);
+      current.current.data.hydrateCollections({ catalog: saved.items }, { merge: true });
+      await store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.groupHold?.id === group.id
+        ? { ...row, selected: false, stage: "saved", error: null, savedGroup: saved.id } : row) }));
+      await finishSave();
+      current.current.toast.success("Group saved. Export it from Group drafts below.");
+      return saved;
+    })),
+    sellDraft: (id, body) => report(store.run("Recording group payment", async () => {
+      requireConnected();
+      const receipt = await batchIntakeAPI.sellGroup(id, body);
+      current.current.data.hydrateCollections({ catalog: receipt.items, sales: receipt.sales, orders: [receipt.order] }, { merge: true });
+      current.current.toast.success("Payment recorded. Open the paid order in Sales to ship these copies.");
+      return receipt;
+    })),
+    releaseDraft: (id, count) => report(store.run("Releasing reserved copies", async () => {
+      requireConnected();
+      const result = await batchIntakeAPI.releaseGroup(id, count);
+      current.current.data.hydrateCollections({ catalog: result.items }, { merge: true });
+      current.current.toast.success("Copies returned to available inventory.");
+      return result;
+    })),
     changeRules: (updates) => edit((session) => ({ ...session, sortRules: { ...session.sortRules, ...updates } })),
     hold: (group) => edit((session) => {
       const found = planFor(session).groups.find((option) => option.kind === group.kind &&
@@ -173,10 +243,8 @@ export function useBatchDraft() {
     capture: (images) => report(store.run("Saving photos", () => addCapture(images))),
     importPhotos: (files, paired) => report(store.run("Importing photos", async () => {
       const intake = runId.current, setLock = readSetLock();
-      if (paired && files.length % 2) throw new Error("Front/back pairs require an even number of photos in front, back order");
-      if (files.some((file) => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8 * 1024 * 1024)) throw new Error("Use JPEG, PNG or WebP photos up to 8 MB each");
-      for (let index = 0; index < files.length; index += paired ? 2 : 1) {
-        await addCapture({ setLock, front: await fileData(files[index]), back: paired ? await fileData(files[index + 1]) : null }, intake);
+      for (const { front, back } of photoPairs(files, paired)) {
+        await addCapture({ setLock, front: await fileData(front), back: back ? await fileData(back) : null }, intake);
       }
       current.current.toast.success("Photos saved in your selling batch");
     })),
@@ -191,7 +259,12 @@ export function useBatchDraft() {
       return { ...session, entries };
     }),
     updateCard: (entry, field, value) => edit((session) => ({ ...session,
-      entries: session.entries.map((row) => row.id === entry.id ? editIdentityField(row, field, value) : row),
+      entries: session.entries.map((row) => {
+        if (row.id !== entry.id) return row;
+        const next = editIdentityField(row, field, value);
+        if (next === row || !["grade", "gradingCompany", "serialNumber", "certNumber"].includes(field)) return next;
+        return { ...next, identityConfirmed: false };
+      }),
     })),
     replacePhoto: (entry, side, image) => report(store.run("Saving photo", async () => {
       if (entry.source === "inventory") throw new Error("Edit inventory photos in Collection, then select the card again");
@@ -276,17 +349,22 @@ export function useBatchDraft() {
       return edit((session) => ({ ...session, entries: session.entries.filter((entry) => entry.id !== id) }));
     },
     clearFinished: () => edit((session) => ({ ...session, entries: session.entries.filter((entry) => entry.stage !== "saved") })),
-    saveSelected: () => report(store.run("Saving reviewed drafts", async () => {
-      const session = store.getSnapshot().session;
+    saveSelected: () => report(store.run("Saving reviewed cards", async () => {
+      const session = await startSave();
+      let kept = 0;
       const summary = await saveDraftSelection({
         entries: session.entries, batchId: session.id, feeRate: current.current.feeRate,
         persist: persistDraft,
-        onSaved: (entry, result) => store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.id === entry.id ? {
-          ...row, stage: "saved", selected: false, error: null, savedListing: result.listing,
-        } : row) })),
+        onSaved: async (entry, result) => {
+          await store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.id === entry.id ? {
+            ...row, stage: "saved", selected: false, error: null, savedListing: result.listing,
+          } : row) }));
+          if (!result.listing) kept++;
+        },
         onError: (entry, error) => store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.id === entry.id ? { ...row, error: error.message } : row) })),
       });
-      current.current.toast.info(`${summary.savedIds.length} drafts saved; ${summary.failedIds.length} failed; ${summary.skippedIds.length} still need review. Nothing was published.`);
+      await finishSave();
+      current.current.toast.info(`${kept} added to collection, ${summary.savedIds.length - kept} drafts saved · ${summary.failedIds.length} failed · ${summary.skippedIds.length} still need review. Nothing was published.`);
       return summary;
     })),
     readiness: (entry) => plan?.byId.get(entry.id)?.status || draftReadiness(entry, feeRate),

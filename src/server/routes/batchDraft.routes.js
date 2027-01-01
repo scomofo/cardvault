@@ -1,32 +1,21 @@
+import { sellGroup } from "../services/intake/groupSale.js";
+import { requireJsonBody } from "../validation/common.js";
+import { readSharedBatch, shareBatch, listSharedBatches } from "../services/intake/shared.js";
+import { groupDetail, saveGroup, listGroups, releaseDraft } from "../services/intake/groups.js";
 import { all, get, run, runInImmediateTransaction } from "../database.js";
 import { ITEM_FIELD_MAP, LISTING_FIELD_MAP } from "../mappers/fieldMaps.js";
 import { toCamel } from "../mappers/recordMappers.js";
-import { readImageFile } from "../services/imageStore.js";
+import { intakeCard, verifySavedCopy, verifyBatchVersion, validateCard, validId, money, string, fail } from "../services/intake/cards.js";
 import { requireProtectedConfigWrite } from "../auth.js";
-
-const CONDITIONS = new Set(["gem_mint", "mint", "near_mint", "excellent", "very_good", "good", "fair", "poor"]);
-const ID = /^[a-zA-Z0-9_-]{1,120}$/;
-function fail(message, status = 400) { const error = new Error(message); error.status = status; throw error; }
-function string(value, name, max, required = false) {
-  if (typeof value !== "string" || value.length > max || (required && !value.trim())) fail(`${name} is missing or invalid`);
-  return value;
-}
-function money(value, name, positive = false) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < (positive ? 0.01 : 0) || value > 1000000) fail(`${name} is invalid`);
-  return Math.round(value * 100) / 100;
-}
 
 // Create-only draft operation: never calls a marketplace, and never overwrites
 // an existing card or another workflow's draft. Item + listing commit atomically.
 export function createReviewedBatchDraft(body) {
   if (!body || typeof body !== "object" || !["photo", "inventory"].includes(body.source)) fail("Invalid draft request");
   const { item, draft, batchId } = body;
-  if (!item || !draft || ![item.id, draft.id, batchId].every((id) => typeof id === "string" && ID.test(id))) fail("Invalid item, draft or batch ID");
+  if (!item || !draft || ![item.id, draft.id, batchId].every(validId)) fail("Invalid item, draft or batch ID");
   if (draft.cardId !== item.id || draft.platform !== "ebay" || draft.format !== "fixed") fail("Only linked eBay fixed-price drafts are supported");
-  if (body.identityConfirmed !== true || body.conditionConfirmed !== true) fail("Identity and inspected condition must be confirmed");
-  if (!CONDITIONS.has(item.condition)) fail("Choose an inspected condition");
-  string(item.name, "Card name", 300, true);
-  for (const field of ["set", "number", "year", "parallel", "rarity", "type", "storageLocation"]) string(item[field] ?? "", field, 500);
+  validateCard(body);
   string(draft.listingTitle, "Title", 80, true);
   string(draft.listingDescription, "Description", 10000, true);
   const price = money(draft.startPrice, "Price", true), shipping = money(draft.shipping, "Buyer shipping");
@@ -34,11 +23,8 @@ export function createReviewedBatchDraft(body) {
     currency: "CAD", estimatedPostage: money(draft.shippingProfile?.estimatedPostage, "Estimated postage"),
     packagingCost: money(draft.shippingProfile?.packagingCost, "Packaging cost"),
   };
-  const cost = money(item.costBasis ?? 0, "Acquisition cost");
-  if (!Array.isArray(item.priceHistory ?? [])) fail("Invalid price history");
-  if (JSON.stringify(item.priceEstimate ?? {}).length > 50000 || JSON.stringify(item.priceHistory ?? []).length > 50000) fail("Pricing evidence is too large");
-
   return runInImmediateTransaction(() => {
+    verifyBatchVersion(batchId, body.sharedVersion);
     let storedItem = get("SELECT * FROM user_items WHERE id = ?", [item.id]);
     const existing = get("SELECT * FROM listings WHERE id = ?", [draft.id]);
     if (existing) {
@@ -47,29 +33,14 @@ export function createReviewedBatchDraft(body) {
         fail("This draft changed or entered publication. Review it in Sales before continuing.", 409);
       }
       if (!storedItem || storedItem.status === "sold" || storedItem.sale_status === "sold") fail("This card is no longer available", 409);
+      if (existing.listing_title !== draft.listingTitle || existing.listing_description !== draft.listingDescription ||
+          existing.start_price !== price || existing.shipping !== shipping || existing.shipping_profile !== JSON.stringify(profile)) {
+        fail("The saved draft differs from this batch. Review the existing draft in Sales.", 409);
+      }
+      verifySavedCopy(toCamel(storedItem, ITEM_FIELD_MAP), body);
       return { item: toCamel(storedItem, ITEM_FIELD_MAP), listing: toCamel(existing, LISTING_FIELD_MAP), reused: true };
     }
-    if (body.source === "inventory" && !storedItem) fail("The selected card no longer exists", 404);
-    if (storedItem && (["sold", "listed"].includes(storedItem.status) || storedItem.sale_status === "sold")) fail("This card is sold or already listed", 409);
-    if (get("SELECT id FROM listings WHERE card_id = ? AND status != 'ended' LIMIT 1", [item.id])) fail("This card already has a draft or listing. Open it in Sales.", 409);
-    if (get("SELECT c.id FROM listing_channels c JOIN listings l ON l.id = c.listing_id WHERE l.card_id = ? AND c.status NOT IN ('ended', 'sold') LIMIT 1", [item.id])) fail("This card has marketplace activity that needs review", 409);
-    if (body.expectedItemUpdatedAt && storedItem?.updated_at !== body.expectedItemUpdatedAt) fail("This card changed since selection. Remove it from the batch and select it again.", 409);
-    if (storedItem && (storedItem.front_img_id !== item.frontImgId || storedItem.back_img_id !== item.backImgId)) fail("The card photos changed. Select it again from inventory.", 409);
-    for (const id of [storedItem?.front_img_id || item.frontImgId, storedItem?.back_img_id || item.backImgId]) {
-      if (!id || !readImageFile(id)) fail("Both front and back photos must reach the server before saving a draft", 409);
-    }
-    if (!storedItem) {
-      for (const field of ["sport", "team", "manufacturer"]) string(item[field] ?? "", field, 500);
-      string(item.notes ?? "", "Notes", 10000);
-      const hash = typeof item.frontImgPhash === "string" && /^[a-f0-9]{16}$/i.test(item.frontImgPhash) ? item.frontImgPhash : null;
-      run(`INSERT INTO user_items
-        (id, name, card_set, card_number, year, parallel, rarity, type, condition, storage_location,
-         sport, team, manufacturer, notes, front_img_id, back_img_id, front_img_phash, cost_basis, price_estimate, price_history, status, listing_status, sale_status, listed_on)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'inventory','draft','available','[]')`,
-      [item.id, item.name, item.set || "", item.number || "", item.year || "", item.parallel || "", item.rarity || "", item.type || "sports", item.condition, item.storageLocation || "",
-        item.sport || "", item.team || "", item.manufacturer || "", item.notes || "",
-        item.frontImgId, item.backImgId, hash, cost, JSON.stringify(item.priceEstimate || {}), JSON.stringify(item.priceHistory || [])]);
-    }
+    intakeCard(body);
     run(`INSERT INTO listings
       (id, card_id, card_name, card_set, card_number, platform, format, listing_title, listing_description,
        start_price, shipping, shipping_profile, item_specifics, image_count, quantity, status, publish_status,
@@ -86,6 +57,32 @@ export function createReviewedBatchDraft(body) {
 }
 
 export function registerBatchDraftRoutes(app) {
+  const respond = (action) => (req, res) => {
+    try { res.json(action(req)); }
+    catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+  };
+  const write = [requireProtectedConfigWrite, requireJsonBody];
+  app.get("/api/batch/shared", respond(listSharedBatches));
+  app.get("/api/batch/shared/:id", respond((req) => readSharedBatch(req.params.id)));
+  app.post("/api/batch/shared", ...write, respond((req) => shareBatch(req.body)));
+  app.get("/api/batch/groups", respond(listGroups));
+  app.get("/api/batch/groups/:id", respond((req) => groupDetail(req.params.id)));
+  app.post("/api/batch/groups", ...write, respond((req) => saveGroup(req.body)));
+  app.post("/api/batch/groups/:id/sale", ...write, respond((req) => sellGroup(req.params.id, req.body)));
+  app.post("/api/batch/groups/:id/release", ...write, respond((req) => releaseDraft(req.params.id, req.body)));
+  app.post("/api/batch/cards", requireProtectedConfigWrite, (req, res) => {
+    try {
+      const body = req.body;
+      const item = validateCard(body, true);
+      if (body.source !== "photo") fail("Select a new card to add to your collection.");
+      const result = runInImmediateTransaction(() => {
+        verifyBatchVersion(body.batchId, body.sharedVersion);
+        const reused = Boolean(get("SELECT 1 FROM user_items WHERE id=?", [item.id]));
+        return { item: toCamel(intakeCard(body, true), ITEM_FIELD_MAP), reused };
+      });
+      res.status(result.reused ? 200 : 201).json(result);
+    } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+  });
   app.post("/api/listings/draft", requireProtectedConfigWrite, (req, res) => {
     try { const result = createReviewedBatchDraft(req.body); res.status(result.reused ? 200 : 201).json(result); }
     catch (error) { res.status(error.status || 500).json({ error: error.message }); }

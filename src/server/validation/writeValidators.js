@@ -22,6 +22,10 @@ export function validateItemPayload(req, res, next) {
   const error = validateFields([
     () => validateStringLike(body.id, "id"),
     () => validateStringLike(body.name, "name"),
+    () => validateStringLike(body.gradingCompany ?? body.grading_company, "gradingCompany"),
+    () => validateStringLike(body.grade, "grade"),
+    () => validateStringLike(body.serialNumber ?? body.serial_number, "serialNumber"),
+    () => validateStringLike(body.certNumber ?? body.cert_number, "certNumber"),
     () => validateStringLike(body.playerName ?? body.player_name, "playerName"),
     () => validateStringLike(body.manufacturer, "manufacturer"),
     () => validateStringLike(body.sport, "sport"),

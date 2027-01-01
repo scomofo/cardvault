@@ -22,7 +22,7 @@ export function shipmentStateFromService(service = {}, now = new Date().toISOStr
     status: purchased ? "label_purchased" : "pending",
     tracking_number: purchased ? (service.trackingNumber || null) : null,
     label_url: purchased ? labelUrl : null,
-    shipping_cost: purchased && Number.isFinite(Number(service.cost)) ? Number(service.cost) : 0,
+    shipping_cost: purchased && service.cost == null ? null : purchased && Number.isFinite(Number(service.cost)) ? Number(service.cost) : 0,
     purchased_at: purchased ? now : null,
     shipped_at: null,
   };

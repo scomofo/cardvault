@@ -24,10 +24,10 @@ function alertForTrend(item, trend, sampleSize) {
 export function runMarketTrendAutomation() {
   const snapshots = all(
     `SELECT ps.*, ui.id AS item_id, ui.name, ui.player_name, ui.card_set
-     FROM price_snapshots ps
+     FROM comparable_snapshots ps
      JOIN user_items ui ON ui.id = ps.item_id
      WHERE ps.id IN (
-       SELECT id FROM price_snapshots latest
+       SELECT id FROM comparable_snapshots latest
        WHERE latest.item_id = ps.item_id
        ORDER BY observed_at DESC, created_at DESC
        LIMIT 1

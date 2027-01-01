@@ -60,7 +60,7 @@ function providerClientKey(connection = {}, metadata = {}, rate = {}) {
     metadata.client,
   );
   if (configuredClient) return normalizeClientKey(configuredClient);
-  if (!url) return "";
+  if (!url && !nativeCanadaPostEnabled(metadata, rate)) return "";
   return normalizeProviderKey(connection.provider) === CANADA_POST_CLIENT_KEY
     ? CANADA_POST_CLIENT_KEY
     : "generic_http";
@@ -133,6 +133,7 @@ function purchasePayload({ connection, service, shipment }) {
     weightOz: shipment.weightOz,
     ...(shipment.dryRun === true ? { dryRun: true } : {}),
     destination: {
+      ...shipment.destination,
       country: shipment.country,
       postalCode,
     },

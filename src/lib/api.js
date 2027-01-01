@@ -1,5 +1,6 @@
 import { apiPath } from "./apiBase.js";
 import { getToken } from "./authApi.js";
+import { readCatalogPages } from "./catalogPages.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
@@ -23,6 +24,7 @@ export function getAuthToken() {
 async function request(path, options = {}) {
   const { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, responseType = "json" } = options;
   const headers = { "Content-Type": "application/json" };
+  if (options.inventoryPage) headers["X-CardVault-Page"] = "1";
   const authToken = getAuthToken();
   if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
   const opts = {
@@ -68,11 +70,14 @@ function toQuery(params) {
 
 // User Items (catalog)
 export const itemsAPI = {
-  list: (params) => request(`/items${toQuery(params)}`),
+  list: (params, onProgress) => readCatalogPages((offset, revision) =>
+    request(`/items${toQuery(offset ? { ...params, offset, revision } : params)}`, { inventoryPage: true }), onProgress),
   get: (id) => request(`/items/${id}`),
+  pricing: (id) => request(`/items/${encodeURIComponent(id)}/pricing`),
   create: (data) => request("/items", { method: "POST", body: data }),
   update: (id, data) => request(`/items/${id}`, { method: "PUT", body: data }),
   delete: (id) => request(`/items/${id}`, { method: "DELETE" }),
+  bulkEdit: (items, patch) => request("/items/bulk-edit", { method: "POST", body: { items, patch } }),
   bulkCreate: (items) => request("/items/bulk", { method: "POST", body: { items }, timeoutMs: 60_000 }),
 };
 
@@ -108,6 +113,7 @@ export const imagesAPI = {
 };
 
 export const listingsAPI = {
+  prepare: (body) => request("/listings/prepare", { method: "POST", body }),
   saveReview: (id, data) => request(`/listings/${id}/review`, { method: "POST", body: data }),
   readiness: (id) => request(`/listings/${id}/ebay-readiness`),
   checkEbay: (id) => request(`/listings/${encodeURIComponent(id)}/ebay-check`, { method: "POST", body: {}, timeoutMs: 90_000 }),
@@ -163,6 +169,7 @@ export const feeModelsAPI = {
 };
 
 export const dashboardAPI = {
+  portfolio: () => request("/dashboard/portfolio", { method: "POST", body: {} }),
   get: () => request("/dashboard"),
 };
 
@@ -184,7 +191,7 @@ export const automationAPI = {
   agingRepricing: (data) =>
     request("/automation/aging-repricing", { method: "POST", body: data }),
   refreshAllPricing: (data = {}) =>
-    request("/automation/pricing/refresh-all", { method: "POST", body: data }),
+    request("/automation/pricing/refresh-all", { method: "POST", body: data, timeoutMs: 900000 }),
   automateShipment: (orderId, data) =>
     request(`/automation/shipping/${orderId}`, { method: "POST", body: data }),
   validateCanadaPost: (data) =>
@@ -267,6 +274,19 @@ export const purchasesAPI = {
 };
 
 // Settings
+export const checklistAPI = {
+  list: () => request("/checklists"),
+  get: (version) => request("/checklists/" + encodeURIComponent(version), { timeoutMs: 60000 }),
+  share: (name, cards, version) => request("/checklists", { method: "POST", body: { name, cards, version }, timeoutMs: 60000 }),
+  remove: (version) => request("/checklists/" + encodeURIComponent(version), { method: "DELETE" }),
+};
+
+export const backupsAPI = {
+  list: () => request("/backups"),
+  create: (automatic = false) => request("/backups", { method: "POST", body: { automatic }, timeoutMs: 900000 }),
+  verify: (id) => request("/backups/" + encodeURIComponent(id) + "/verify", { method: "POST", timeoutMs: 900000 }),
+};
+
 export const settingsAPI = {
   aiStatus: () => request("/ai/status"),
   saveAiKey: (key, provider = "anthropic") => request("/ai/key", { method: "POST", body: { key, provider } }),
@@ -280,6 +300,7 @@ export const settingsAPI = {
 
 // Migration - send localStorage data to server
 export const migrateAPI = {
+  reset: (records) => request("/migrate/reset", { method: "POST", body: { confirmed: true, records }, timeoutMs: 60000 }),
   send: (data) => request("/migrate", { method: "POST", body: data, timeoutMs: 60_000 }),
 };
 
@@ -312,6 +333,18 @@ export async function checkBackend() {
   }
 }
 
+export const batchIntakeAPI = {
+  keep: (body) => request("/batch/cards", { method: "POST", body }),
+  share: (body) => request("/batch/shared", { method: "POST", body, timeoutMs: 60000 }),
+  shared: () => request("/batch/shared"),
+  resume: (id) => request(`/batch/shared/${encodeURIComponent(id)}`),
+  groups: () => request("/batch/groups"),
+  group: (id) => request(`/batch/groups/${encodeURIComponent(id)}`),
+  saveGroup: (body) => request("/batch/groups", { method: "POST", body, timeoutMs: 60000 }),
+  sellGroup: (id, body) => request(`/batch/groups/${encodeURIComponent(id)}/sale`, { method: "POST", body }),
+  releaseGroup: (id, count) => request(`/batch/groups/${encodeURIComponent(id)}/release`, { method: "POST", body: { confirmed: true, count } }),
+};
+
 // Bounded individual operations; all batch progress is persisted server-side.
 export const batchPublishAPI = {
   policies: () => request("/publish-batches/policies", { timeoutMs: 90000 }),
@@ -322,4 +355,14 @@ export const batchPublishAPI = {
   approve: (id, data) => request(`/publish-batches/${id}/approve`, { method: "POST", body: data, timeoutMs: 90000 }),
   next: (id) => request(`/publish-batches/${id}/process-next`, { method: "POST", body: {}, timeoutMs: 90000 }),
   cancel: (id) => request(`/publish-batches/${id}/cancel`, { method: "POST", body: {} }),
+};
+
+export const sellerAPI = {
+  feed: () => request("/orders/ebay-feed"),
+  sync: (body = {}) => request("/orders/ebay-feed/sync", { method: "POST", body, timeoutMs: 120_000 }),
+  destination: (id) => request(`/orders/${encodeURIComponent(id)}/destination`, { method: "POST", body: {}, timeoutMs: 30_000 }),
+  restock: (id, body) => request(`/orders/${encodeURIComponent(id)}/restock`, { method: "POST", body }),
+  settlement: (id, body) => request(`/orders/${encodeURIComponent(id)}/settlement`, { method: "POST", body }),
+  tracking: (id, body) => request(`/orders/${encodeURIComponent(id)}/ebay-dispatch`, { method: "POST", body, timeoutMs: 75_000 }),
+  combined: (body) => request("/orders/combined-dispatch", { method: "POST", body, timeoutMs: 60_000 }),
 };

@@ -1,3 +1,4 @@
+import { knownCost } from "./valuation.js";
 import { validCollection } from "./sync/changeJournal.js";
 
 export async function loadServerSalesState({
@@ -31,6 +32,8 @@ export async function loadServerSalesState({
 
 export function summarizeMarketplaceSyncResults(results, marketplace = "marketplace") {
   const entries = Array.isArray(results) ? results : [];
+  const failed = entries.find((entry) => entry?.error);
+  if (failed) return { type: "error", message: `Sync failed: ${failed.error}` };
   const conflicts = entries.flatMap((entry) => entry?.reconciliation?.conflicts || []);
   if (conflicts.length > 0) {
     const firstMessage = conflicts.find((conflict) => conflict?.message)?.message;
@@ -108,9 +111,9 @@ export function buildManualSaleFulfillment({
   const parsedPrice = parseFloat(salePrice);
   const price = Number.isNaN(parsedPrice) ? listing.startPrice : parsedPrice;
   const fees = enteredFees ?? Math.round(price * feeRate * 100) / 100;
-  const costBasis = parseFloat(card?.costBasis) || 0;
+  const costBasis = card ? knownCost(card) : null;
   const shipping = parseFloat(listing.shipping) || 0;
-  const netProfit = Math.round((price - costBasis - fees - shipping) * 100) / 100;
+  const netProfit = costBasis == null ? null : Math.round((price - costBasis - fees - shipping) * 100) / 100;
   const tracking = trackingNumber?.trim();
   // A timeout can follow a committed sale. Retry the same immutable request,
   // including both record IDs and the original timestamp.
@@ -168,4 +171,30 @@ export function hydrateManualSale(hydrateCollections, { sale, order, item, listi
     catalog: [item],
     ...(listing ? { listings: [listing] } : {}),
   }, { merge: true });
+}
+
+// The gross and refund belong to the order. Count the refund once even
+// when an order contains multiple cards, and hold incomplete profit totals.
+export function saleSummary(sales, orders) {
+  const byId = new Map(orders.map((order) => [order.id, order]));
+  const pending = new Set(sales.filter((s) => s.netProfit == null && s.orderId).map((s) => s.orderId));
+  const seen = new Set();
+  let revenue = 0, profit = 0;
+  const lines = sales.map((sale) => {
+    const order = byId.get(sale.orderId);
+    const cleared = !order || order.paymentStatus === "paid"
+      || (["refunded", "cancelled"].includes(order.paymentStatus) && order.settlementSource);
+    if (cleared) {
+      revenue += Math.round(sale.salePrice * 100);
+      if (order && !seen.has(order.id)) {
+        revenue -= Math.round((order.refundAmount || 0) * 100);
+        seen.add(order.id);
+      }
+    }
+    if (!cleared || pending.has(sale.orderId) || sale.netProfit == null) return { ...sale, netProfit: null };
+    profit += Math.round(sale.netProfit * 100);
+    return sale;
+  });
+  const waiting = lines.filter((sale) => sale.netProfit == null).length;
+  return { lines, waiting, revenue: revenue / 100, profit: waiting && waiting === lines.length ? null : profit / 100 };
 }

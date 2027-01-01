@@ -10,7 +10,7 @@ export function buildListingTitle(item) {
     item.player_name || item.name,
     item.card_number ? `#${item.card_number}` : null,
     item.parallel,
-    item.condition,
+    item.grade || item.condition_known === 0 ? null : item.condition,
     item.team,
     item.is_rookie || /rookie/i.test(item.rarity || "") ? "Rookie" : null,
     item.has_autograph ? "Auto" : null,

@@ -57,6 +57,7 @@ export function ebayPublishReadiness(listing) {
   if (!item) issues.push("The linked card is missing.");
   if (item?.status === "sold" || item?.sale_status === "sold") issues.push("This card is already sold.");
   if (item?.type && item.type !== "sports") issues.push("Automatic eBay publication currently supports sports-card singles. Use the matching category in eBay for this card.");
+  if (item?.condition_known === 0) issues.push("Choose and save the condition you inspected.");
   const photos = {};
   for (const side of ["front", "back"]) {
     const id = item?.[`${side}_img_id`];
@@ -90,7 +91,7 @@ export function saveDraftReview(listingId, values) {
       imageIds[side] = values[key] === undefined ? item[`${side}_img_id`] : values[key];
       if (imageIds[side] && (!isValidImageId(imageIds[side]) || !readImageFile(imageIds[side]))) fail(`Upload the ${side} photo before saving.`);
     }
-    run("UPDATE user_items SET condition=?, front_img_id=?, back_img_id=?, updated_at=datetime('now') WHERE id=?", [condition.value, imageIds.front || null, imageIds.back || null, item.id]);
+    run("UPDATE user_items SET condition=?, condition_known=1, front_img_id=?, back_img_id=?, updated_at=datetime('now') WHERE id=?", [condition.value, imageIds.front || null, imageIds.back || null, item.id]);
     run("UPDATE listings SET listing_title=?, listing_description=?, start_price=?, shipping=? WHERE id=?", [reviewed.listing_title, reviewed.listing_description, Number(Number(values.startPrice).toFixed(2)), Number(Number(values.shipping).toFixed(2)), listing.id]);
     return { listing: get("SELECT * FROM listings WHERE id = ?", [listing.id]), item: get("SELECT * FROM user_items WHERE id = ?", [item.id]) };
   });

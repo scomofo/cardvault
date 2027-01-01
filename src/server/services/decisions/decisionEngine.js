@@ -26,7 +26,7 @@ function buildContext(subjectType, subjectId) {
     const item = get("SELECT * FROM user_items WHERE id = ?", [subjectId]);
     if (!item) throw new Error("Inventory item not found");
     const latestPriceSnapshot = get(
-      `SELECT * FROM price_snapshots WHERE item_id = ? ORDER BY observed_at DESC, created_at DESC LIMIT 1`,
+      `SELECT * FROM comparable_snapshots WHERE item_id = ? ORDER BY observed_at DESC, created_at DESC LIMIT 1`,
       [subjectId],
     );
     const latestListing = get(

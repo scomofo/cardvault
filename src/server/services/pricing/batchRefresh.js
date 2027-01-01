@@ -19,11 +19,11 @@ function selectOwnedItems(limit) {
      FROM user_items ui
      LEFT JOIN (
        SELECT item_id, MAX(observed_at) AS latest_at
-       FROM price_snapshots
+       FROM current_price_references
        GROUP BY item_id
      ) ps ON ps.item_id = ui.id
      WHERE COALESCE(ui.sale_status, 'available') != 'sold'
-       AND ui.sold_at IS NULL
+       AND ui.sold_at IS NULL AND ui.status IS NOT 'sold'
      ORDER BY ps.latest_at IS NULL DESC, ps.latest_at ASC, ui.created_at ASC
      LIMIT ?`,
     [limit],
@@ -61,16 +61,18 @@ export async function refreshPricingForAllOwned({
   const started = Date.now();
   const items = listItems(limit);
   const errors = [];
-  let refreshed = 0;
+  let refreshed = 0, cached = 0, unavailable = 0;
 
   for (let i = 0; i < items.length; i += 1) {
     const { id } = items[i];
     try {
-      await refresh(id, {
+      const result = await refresh(id, {
         ...(source ? { source } : {}),
         ...(forceRefresh ? { forceRefresh } : {}),
       });
-      refreshed += 1;
+      if (result?.outcome === "unavailable") unavailable++;
+      else if (result?.outcome === "cached") cached++;
+      else refreshed++;
     } catch (error) {
       errors.push({ itemId: id, message: error?.message || String(error) });
     }
@@ -81,7 +83,7 @@ export async function refreshPricingForAllOwned({
 
   return {
     total: items.length,
-    refreshed,
+    refreshed, cached, unavailable,
     failed: errors.length,
     durationMs: Date.now() - started,
     errors,

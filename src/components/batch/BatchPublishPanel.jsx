@@ -4,7 +4,7 @@ import { batchPublishAPI } from "../../lib/api";
 const labels = { unchecked: "Not checked", checking: "Checking", ready: "Ready for approval", approved: "Approved, not sent", publishing: "Publishing — do not retry", live: "Confirmed listing", rejected: "Needs correction", stale: "Check again", unknown: "Outcome uncertain — review eBay" };
 const currency = (value) => `CAD ${Number(value).toFixed(2)}`;
 
-export default function BatchPublishPanel({ listings, useServer, onNavigate }) {
+export default function BatchPublishPanel({ listings, useServer, onNavigate, onRefresh }) {
   const [batch, setBatch] = useState(null), [recent, setRecent] = useState([]), [policies, setPolicies] = useState(null);
   const [selectedDrafts, setSelectedDrafts] = useState([]), [selectedRows, setSelectedRows] = useState([]);
   const [config, setConfig] = useState({ postalCode: "", sport: "", manufacturer: "", fulfillmentPolicyId: "", paymentPolicyId: "", returnPolicyId: "" });
@@ -39,9 +39,14 @@ export default function BatchPublishPanel({ listings, useServer, onNavigate }) {
     }
   }
   async function process(id) {
-    let next = await batchPublishAPI.get(id); apply(next);
-    while (!stop.current && next.rows.some((row) => row.status === "approved")) {
-      next = await batchPublishAPI.next(id); apply(next);
+    try {
+      let next = await batchPublishAPI.get(id); apply(next);
+      while (!stop.current && next.rows.some((row) => row.status === "approved")) {
+        next = await batchPublishAPI.next(id); apply(next);
+      }
+    } finally {
+      // Include partial outcomes and lost responses in Home and Collection.
+      await onRefresh?.();
     }
   }
   const toggle = (setter, id, checked) => setter((ids) => checked ? [...new Set([...ids, id])] : ids.filter((value) => value !== id));

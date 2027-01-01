@@ -1,7 +1,7 @@
 import { cardEstimate, catalogStatus } from "./catalogState.js";
 import { listingLifecycle } from "./scanPublish.js";
 import { CONDITIONS } from "./constants.js";
-import { buildDraftContent } from "./listingContent.js";
+import { buildDraftContent, gradedCard } from "./listingContent.js";
 
 const OPEN_FULFILLMENT = new Set(["pending", "paid", "processing", "label_purchased", "shipping_exception"]);
 let draftSaveRunning = false;
@@ -24,7 +24,7 @@ export function prepareListingCandidates(catalog = [], listings = [], orders = [
   const reserved = new Set(listings.filter((listing) => listing.status !== "ended").map((listing) => listing.cardId));
   // A recorded order is stronger evidence than a stale inventory marker.
   for (const order of orders) reserved.add(order.itemId || order.item_id);
-  return catalog.filter((card) => card.id && catalogStatus(card) === "inventory"
+  return catalog.filter((card) => card.id && card.listingStatus !== "group_draft" && catalogStatus(card) === "inventory"
     && (!card.status || card.status === "inventory") && !reserved.has(card.id))
     .sort((a, b) => (cardEstimate(b) ?? -1) - (cardEstimate(a) ?? -1));
 }
@@ -35,6 +35,7 @@ export function proposedListingPrice(card) {
 }
 
 export function listingPreparationIssue(card, price) {
+  if (card && gradedCard(card)) return "Graded cards require a separate listing";
   if (!card?.name?.trim()) return "Confirm the card's identity";
   if (!CONDITIONS.some((condition) => condition.v === card.condition)) return "Choose the condition you inspected";
   if (!Number.isFinite(Number(price)) || Number(Number(price).toFixed(2)) <= 0) return "Enter an asking price of at least $0.01";
@@ -96,7 +97,7 @@ async function persistReviewedListingDrafts({ selections, catalog, listings, ord
     seen.add(selection.cardId);
     if (!shouldContinue()) { result.failed.push({ cardId: selection.cardId, error: "Draft preparation paused. Return to Prepare cards to resume." }); continue; }
     const source = eligible.get(selection.cardId);
-    const card = source && { ...source, condition: selection.condition ?? source.condition };
+    const card = source && { ...source, condition: selection.condition ?? source.condition, conditionKnown: true };
     const issue = card ? listingPreparationIssue(card, selection.price) : "This card is no longer available for a new draft";
     if (issue) { result.failed.push({ cardId: selection.cardId, error: issue }); continue; }
     // An ended draft may be deliberately relisted; never reuse its terminal ID.
@@ -112,12 +113,23 @@ async function persistReviewedListingDrafts({ selections, catalog, listings, ord
     try {
       await persistIds([...ids]);
       let savedListing = listing;
-      if (useServer) {
+      let savedCard = card;
+      if (useServer && listingsAPI.prepare) {
+        const saved = await listingsAPI.prepare({
+          id: listing.id, cardId: card.id, updatedAt: source.updatedAt, condition: card.condition,
+          startPrice: listing.startPrice, shipping: listing.shipping, reviewed: true,
+        });
+        if (saved.item?.id !== card.id || saved.listing?.id !== listing.id || saved.listing.cardId !== card.id) {
+          throw new Error("Could not confirm draft. Retry the same selection.");
+        }
+        savedCard = saved.item;
+        savedListing = saved.listing;
+      } else if (useServer) {
         await itemsAPI.create(card);
         const response = await listingsAPI.create(listing);
         if (response?.id) savedListing = response;
       }
-      await onSaved(savedListing, card);
+      await onSaved(savedListing, savedCard);
       result.saved.push(savedListing);
     } catch (error) {
       result.failed.push({ cardId: card.id, error: error.message || "Draft could not be saved" });

@@ -96,17 +96,21 @@ export async function inventoryApiCall(method, path, body) {
  * @param {string} path
  * @returns {Promise<object>}
  */
-export async function fulfillmentApiCall(method, path) {
+export async function fulfillmentApiCall(method, path, { body, beforeSend } = {}) {
   const token = await getAccessToken();
   const creds = getEbayCredentials();
   const base = creds.sandbox ? SANDBOX_FULFILLMENT : PROD_FULFILLMENT;
+  beforeSend?.();
   const res = await fetch(base + path, {
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(20_000), redirect: "error",
     method,
-    headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+    headers: { Authorization: "Bearer " + token, Accept: "application/json", ...(body && { "Content-Type": "application/json" }) },
+    ...(body && { body: JSON.stringify(body) }),
   });
+  if (method === "POST" && res.status === 201) return { location: res.headers.get("location") };
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error("eBay Fulfillment API error: " + (data.errors?.[0]?.message || res.statusText));
+  if (method === "POST") throw new Error("eBay did not acknowledge shipment creation.");
   return data;
 }
 

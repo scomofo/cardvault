@@ -21,6 +21,7 @@ function matches(remote, target, before = null) {
 }
 
 function overlay(rows, changes) {
+  if (!changes.length) return rows;
   const overrides = new Map(changes.map(({ id, local }) => [id, local]));
   const ids = byId(rows);
   return [
@@ -92,8 +93,8 @@ export function createChangeJournal({ snapshot = {}, pending = [], savePending =
   function hydrate(key, rows, { merge = false } = {}) {
     if (!validCollection(rows)) return visible[key];
     const incoming = byId(rows);
-    const base = merge ? baseline.get(key) || new Map() : new Map();
-    for (const [id, row] of incoming) base.set(id, row);
+    const base = merge ? baseline.get(key) || new Map() : incoming;
+    if (merge) for (const [id, row] of incoming) base.set(id, row);
     baseline.set(key, base);
     const group = entries(key);
     const hadPending = group.size > 0;
@@ -133,6 +134,12 @@ export function createChangeJournal({ snapshot = {}, pending = [], savePending =
     group.delete(id);
     visible[key] = overlay(visible[key], [{ id, local: entry.server }]);
     persist();
+    return visible[key];
+  }
+
+  function restoreCache(key, rows) {
+    baseline.set(key, byId(rows));
+    visible[key] = overlay(rows, [...entries(key).values()]);
     return visible[key];
   }
 
@@ -207,7 +214,7 @@ export function createChangeJournal({ snapshot = {}, pending = [], savePending =
   }
 
   return {
-    stage, hydrate, acceptServer, begin, finish, status, pending: allPending,
+    stage, hydrate, restoreCache, acceptServer, begin, finish, status, pending: allPending,
     rows: (key) => visible[key] || [],
     pendingRows: (key) => [...entries(key).values()].map(({ local }) => local).filter(Boolean),
     pendingKeys: () => [...changes].filter(([, group]) => group.size).map(([key]) => key),

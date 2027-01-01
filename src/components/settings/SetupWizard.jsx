@@ -40,7 +40,7 @@ export default function SetupWizard() {
   const progress = deriveSetupProgress(statuses);
   if (progress.complete) return null;
 
-  const activeKey = expandedKey || progress.nextKey;
+  const activeKey = expandedKey;
 
   const dismiss = () => {
     saveString(DISMISS_KEY, "1");
@@ -51,12 +51,13 @@ export default function SetupWizard() {
     <div className="card-hero mb-12">
       <div className="flex justify-between items-center mb-8">
         <div className="lbl" style={{ margin: 0 }}>
-          Get Set Up ({progress.steps.length - progress.remaining}/{progress.steps.length})
+          Optional connections ({progress.steps.length - progress.remaining}/{progress.steps.length})
         </div>
         <button className="btn btn-ghost btn-sm" style={{ color: "var(--dim)" }} onClick={dismiss}>
           Skip for now
         </button>
       </div>
+      <p className="text-xs text-dim mb-12">You can collect, edit and use local checklists now. Connect services when you need them.</p>
       {progress.steps.map((step, index) => {
         const Section = STEP_SECTIONS[step.key];
         const isActive = step.key === activeKey;
@@ -64,7 +65,8 @@ export default function SetupWizard() {
           <div key={step.key} className="mb-8">
             <button
               className="flex items-center gap-8"
-              style={{ background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left", width: "100%" }}
+              style={{ color: "var(--tx)", background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left", width: "100%" }}
+              aria-expanded={isActive}
               onClick={() => setExpandedKey(step.key === expandedKey ? null : step.key)}
             >
               <span

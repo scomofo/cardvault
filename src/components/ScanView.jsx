@@ -1,3 +1,4 @@
+import { finishScanSave } from "../lib/scanPublish";
 import { useEffect, useState } from "react";
 import ScanCaptureStep, { ScanSuggestion } from "./scan/ScanCaptureStep";
 import ReferenceDetails from "./ReferenceDetails";
@@ -78,7 +79,7 @@ function IdentificationBanner({ result, actions }) {
 }
 
 export default function ScanView({ onNavigate, pendingImage, onPendingImageConsumed }) {
-  const { actions, state } = useScanWorkflow();
+  const { actions, state } = useScanWorkflow(onNavigate);
   const { getFeeRate } = useFeeModels();
 
   useEffect(() => {
@@ -127,7 +128,7 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
       <button className="btn btn-outline btn-full mb-12" onClick={() => onNavigate?.("sell")}>
         Sell a batch — photos to drafts
       </button>
-      <ScanStepper step={step} steps={steps} onStepChange={setStep} />
+      <ScanStepper step={step} steps={steps} onStepChange={(next) => { if (!saving && !publishing) setStep(next); }} />
 
       {duplicateWarning && !duplicateWarning.dismissed && (
         <div className="card mb-12" style={{ borderColor: "var(--acc-solid)" }}>
@@ -225,10 +226,7 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
           onCardChange={actions.editCard}
           onCostBasisChange={(value) => actions.editCard("costBasis", value)}
           onCreateListing={actions.prepareListing}
-          onSave={async () => {
-            await actions.saveCard();
-            actions.reset();
-          }}
+          onSave={() => finishScanSave(actions.saveCard, actions.reset)}
           onSaveGrading={(data) => {
             actions.setGradingData(data);
             setShowGrading(false);
@@ -249,14 +247,11 @@ export default function ScanView({ onNavigate, pendingImage, onPendingImageConsu
           }
           onNewCard={actions.reset}
           onSaveAndList={actions.saveAndList}
-          onSaveOnly={async () => {
-            await actions.saveCard();
-            actions.reset();
-          }}
+          onSaveOnly={() => finishScanSave(actions.saveCard, actions.reset)}
           saving={saving}
           publishing={publishing}
           publishTarget={publishTarget}
-          costBasis={parseFloat(card.costBasis) || 0}
+          costBasis={card.costBasis === "" ? null : Number(card.costBasis)}
           feeRate={getFeeRate(listing.platform)}
           comps={results}
           priceEst={priceEst}

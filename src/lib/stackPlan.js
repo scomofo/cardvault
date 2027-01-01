@@ -56,6 +56,7 @@ function indexCards(catalog, entries, sales, orders) {
   const inventory = new Map(catalog.map((item) => [item.id, item]));
   const ids = new Set(entries.map((entry) => entry.itemId));
   for (const sale of sales) {
+    if (sale.platform === "manual_lot") continue; // Allocations are not single-card comps.
     const order = sale.orderId || sale.order_id;
     if (order && payments.get(order) !== "paid") continue;
     const card = inventory.get(sale.cardId || sale.card_id);
@@ -122,23 +123,24 @@ function analyze(entry, index, rules, feeRate, pending) {
   const consistent = !!print && entry.frontImgId !== entry.backImgId && !match?.conflicts?.length &&
     print === (match?.suggestion && samePrintKey(match.suggestion)) &&
     (localBase || match?.status === "suggested" && match.confidence === "high" && match.variantStatus === "base");
-  if (!entry.frontImgId || !entry.backImgId) reasons.push("Missing photo");
-  else if (entry.frontImgId === entry.backImgId) reasons.push("Check both sides");
+  if (entry.disposition !== "keep" && (!entry.frontImgId || !entry.backImgId)) reasons.push("Missing photo");
+  else if (entry.frontImgId && entry.frontImgId === entry.backImgId) reasons.push("Check both sides");
   if (!entry.identityConfirmed && !pending && !consistent) reasons.push(match?.status === "failed" ? "Read failed" : "Verify match");
   if (entry.error) reasons.push("Action failed");
   if (!reviewed && copies.length) reasons.push(peersByPrint.length ? "Possible copies" : "Similar photo");
   if (!reviewed && special) reasons.push("Check edition");
   if (!reviewed && high) reasons.push("Check value");
   if (research?.error && !reviewed) reasons.push("Price check failed");
-  const held = entry.disposition === "lot";
+  const held = entry.disposition === "lot", keep = entry.disposition === "keep";
   const allowQuick = !pending && !reasons.length && entry.source === "photo" && consistent && !entry.identityConfirmed &&
     !special && !high && !copyCount && !held && baseVariant(card.parallel) && !match.conflicts?.length;
   const needsReview = (special || high || copyCount) && !reviewed;
   const priority = entry.researchFlag || special || high;
-  const eligible = entry.researchFlag !== false && !held && !card.serialNumber && !!comparable && !pending && !research && !entry.error &&
+  const eligible = entry.researchFlag !== false && !held && !keep && !card.serialNumber && !!comparable && !pending && !research && !entry.error &&
     (entry.researchFlag || priority && !ownSale && !positive(entry.price) && !positive(card.priceEstimate?.mid));
   let route = "single";
-  if (held) route = "held";
+  if (keep) route = "keep";
+  else if (held) route = "held";
   else if (pending || !entry.identityConfirmed || !known(card.name)) route = "review";
   else if (net == null) route = positive(entry.price) ? "costs" : "unpriced";
   else if (net < Math.max(rules.floor, +entry.minProceeds) && !entry.allowLowReturn) route = needsReview ? "review" : "bulk";
@@ -209,7 +211,7 @@ export function confirmBaseRows(session, ids, plan = buildStackPlan(session)) {
 export function holdGroup(session, group, id) {
   const ids = new Set(group.members);
   return { ...session, entries: session.entries.map((entry) =>
-    ids.has(entry.id) && entry.stage !== "saved" && entry.disposition !== "lot"
+    ids.has(entry.id) && entry.stage !== "saved" && !entry.groupHold && !["keep", "lot"].includes(entry.disposition)
       ? { ...entry, disposition: "lot", groupHold: { id, title: group.title, kind: group.kind } } : entry) };
 }
 

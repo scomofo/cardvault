@@ -6,6 +6,11 @@ import { markListingSold, restoreListingAfterOperationalDelete, syncItemState } 
 import { requireJsonBody, validateNumberLike, sendValidationError } from "../validation/common.js";
 import { uid } from "./shared.js";
 import { requireProtectedConfigWrite } from "../auth.js";
+import { syncOrderFeed, orderFeedStatus } from "../services/marketplaces/orderFeed.js";
+import { readDestination, dispatchTogether, uploadTracking } from "../services/marketplaces/ebayParcel.js";
+import { manualSaleConflict } from "../services/manualSale.js";
+import { restockReturn } from "../services/marketplaces/restockReturn.js";
+import { recordSettlement } from "../services/marketplaces/settlement.js";
 import { confirmShipmentDispatch } from "../services/automation/dispatchShipment.js";
 
 // Fulfillment states written by shipping automation; a stale create-retry
@@ -20,6 +25,7 @@ function applyOrderUpdate(orderId, existing, updates) {
   // Only a marketplace refresh can update payment and grouped sale links.
   // Old browser snapshots are not evidence that payment cleared.
   if (existing.external_order_id || ["needs_review", "refunded", "cancelled"].includes(existing.payment_status)
+    || get("SELECT 1 FROM seller_settlements WHERE order_id=?", [orderId])
     || get("SELECT 1 FROM ebay_order_lines WHERE order_id = ?", [orderId])) return null;
   if (PROTECTED_FULFILLMENT_STATES.has(existing.fulfillment_status)) delete updates.fulfillment_status;
   const body = { ...existing, ...updates };
@@ -80,8 +86,26 @@ function applyOrderUpdate(orderId, existing, updates) {
 }
 
 export function registerOrderRoutes(app) {
-  app.post("/api/orders/:id/dispatch", requireProtectedConfigWrite, requireJsonBody, (req, res) => {
-    try { res.json(confirmShipmentDispatch(req.params.id, req.body)); }
+  const action = (path, work) => app.post("/api/orders/" + path, requireProtectedConfigWrite, requireJsonBody, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try { res.json(await work(req)); }
+    catch (error) { res.status(error.status || 409).json({ error: error.message }); }
+  });
+  app.get("/api/orders/ebay-feed", (_req, res) => res.json(orderFeedStatus()));
+  action("ebay-feed/sync", (req) => syncOrderFeed(req.body));
+  action("combined-dispatch", (req) => dispatchTogether(req.body));
+  action(":id/destination", (req) => readDestination(req.params.id));
+  action(":id/restock", (req) => restockReturn(req.params.id, req.body));
+  action(":id/settlement", (req) => recordSettlement(req.params.id, req.body));
+  action(":id/ebay-dispatch", (req) => uploadTracking(req.params.id, req.body));
+  app.post("/api/orders/:id/dispatch", requireProtectedConfigWrite, requireJsonBody, async (req, res) => {
+    try {
+      if (get(`SELECT 1 FROM ebay_parcels p JOIN orders o ON p.order_id=o.id
+               WHERE p.order_id=? AND o.fulfillment_status NOT IN ('shipped','delivered')`, [req.params.id])) {
+        await readDestination(req.params.id);
+      }
+      res.json(confirmShipmentDispatch(req.params.id, req.body));
+    }
     catch (error) { res.status(error.message === "Order not found" ? 404 : 409).json({ error: error.message }); }
   });
   app.get("/api/orders", (_req, res) => {
@@ -196,6 +220,8 @@ export function registerOrderRoutes(app) {
       if (linkedItemId && !itemRecord) {
         return res.status(404).json({ error: "linked item not found" });
       }
+      const conflict = manualSaleConflict(linkedItemId);
+      if (conflict) return res.status(409).json({ error: conflict });
       const soldAt = body.soldAt || body.sold_at || linkedSale?.date || new Date().toISOString();
       const saved = runInImmediateTransaction(() => {
         run(
@@ -247,7 +273,7 @@ export function registerOrderRoutes(app) {
                WHERE id = ?`,
             [
               linkedListingId,
-              linkedSale?.net_profit || 0,
+              linkedSale?.net_profit ?? null,
               soldAt,
               linkedItemId,
             ],
@@ -281,6 +307,7 @@ export function registerOrderRoutes(app) {
       if (!existing) return res.status(404).json({ error: "Order not found" });
 
       const changes = runInImmediateTransaction(() => {
+        if (get("SELECT 1 FROM seller_settlements WHERE order_id=? UNION SELECT 1 FROM ebay_parcels WHERE order_id=?", [existing.id,existing.id])) return -1;
         const result = run("DELETE FROM orders WHERE id = ?", [req.params.id]);
         if (existing.sale_id) {
           run(
@@ -298,6 +325,7 @@ export function registerOrderRoutes(app) {
         }
         return result.changes;
       });
+      if (changes < 0) return res.status(409).json({ error: "Keep the original order and reconcile adjustments in Sales." });
       if (changes === 0) return res.status(404).json({ error: "Order not found" });
       res.json({ deleted: true });
     } catch (error) {
