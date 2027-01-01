@@ -1,67 +1,27 @@
-eBay’s bulk upload system (found in the **Seller Hub \> Reports \> Uploads** section) uses a specific CSV format called "File Exchange." Setting this up correctly allows you to list 100+ cards in minutes rather than hours.
+# Review eBay CSV rows
 
-Here is the professional CSV structure optimized for sports cards.
+**Each Add row asks eBay to create a listing.** Downloading the file creates no live listing and reserves no inventory. Uploading a file twice can create duplicate listings. Keep the private collection CSV separate.
 
-## ---
+## Prepare the cards
 
-**1\. The Core CSV Header**
+Choose **Collection → Review eBay CSV**. In Dealer mode, select the inventory first, choose eBay, then open **Review eBay CSV**.
 
-Copy this row into the first line of your spreadsheet. These are the mandatory fields eBay requires to recognize a listing.
+The form accepts raw sports singles with a name, year, set, card number, inspected condition and separate front and back photos. Save corrected details through **Edit card**. Finish syncing both photos to the CardVault server. Sold, listed, reserved and drafted copies are excluded. Review existing drafts in Sales.
 
-Code snippet
+## Review and download
 
-Action(SiteID=US|Country=US|Currency=USD),Category,Title,Description,ConditionID,PicURL,Format,StartPrice,Quantity,Duration,Location,ShippingService-1:Option,ShippingService-1:Cost,DispatchTimeMax,ReturnsAcceptedOption,C:Player,C:Team,C:Season,C:Set,C:Parallel/Variety,C:Graded
+1. Choose CAD or USD, enter the Canadian shipping origin, shipping service code and buyer shipping charge. Enter zero for free shipping. Changing these settings clears row approvals.
+2. Search for a copy and select it. Check the title and seller-assessed condition. Enter an actual asking price in the selected currency. CardVault performs no currency conversion.
+3. Confirm the physical copy, condition and price for each row. Use **Selected** to review the entire selection across pages. You can download up to 100 copies per file.
+4. Choose **Download reviewed rows**. The server checks the current inventory, reservations, order links and photo files. If a copy changed, refresh the collection and review the affected rows again.
 
-## ---
+## Before uploading to eBay
 
-**2\. Column Mapping & Descriptions**
+Use the file as a worksheet for your current Seller Hub template. The export proposes fixed-price sports singles, quantity one, good until cancelled. It includes the reviewed price, condition and shipping information. It omits private storage details, acquisition cost and local photo addresses.
 
-To ensure your upload doesn't error out, fill the columns using these specific values:
+- Download the current upload template for your selling site and category from Seller Hub. Verify category, required item specifics, card condition descriptors, currency, shipping service, handling time, returns, fees and account policies. Site requirements can change.
+- Supply publicly accessible direct photo URLs in the template's image fields. Match both sides to the exact copy. CardVault does not host the images publicly. Never expose the vault server or private backup to supply photos.
+- Check the resulting titles and descriptions, especially variants, serial numbers, leading zeros and long names. Confirm every copy is still available and absent from active listings.
+- Validate a small file first. Check the upload report and reconcile the resulting listings with your inventory before retrying any rows. A downloaded CSV carries no automatic publication or order confirmation.
 
-| Column Header | Value / Example | Note |
-| :---- | :---- | :---- |
-| **Action** | Add | Tells eBay to create a new listing. |
-| **Category** | 212 | The standard ID for **Trading Cards \- Sport**. |
-| **Title** | 2024 Prizm Silver CJ Stroud RC \#1 | Max 80 characters. Include Year, Set, Player. |
-| **Description** | \[Paste generated description here\] | Use the Python/Excel output we created earlier. |
-| **ConditionID** | 3000 | Standard for "Used" (Sports cards are almost always 3000). |
-| **PicURL** | https://your-host.com/img.jpg | eBay requires a direct URL to your photos. |
-| **Format** | FixedPrice or Auction | FixedPrice is usually best for bulk cards. |
-| **StartPrice** | 19.99 | Your asking price. |
-| **Quantity** | 1 | Usually 1 for specific sports cards. |
-| **Location** | Your City, State | Your shipping origin. |
-| **C:Graded** | No | Item Specific: Change to Yes for PSA/BGS. |
-
-## ---
-
-**3\. Handling Item Specifics (C:)**
-
-The columns starting with C: are **Item Specifics**. These are what buyers use to filter search results. Using them correctly is the difference between a card sitting for months or selling in days.
-
-* **C:Player:** The athlete's name.  
-* **C:Team:** The professional team.  
-* **C:Season:** The year (e.g., 2023-24).  
-* **C:Set:** The product line (e.g., Optic, Bowman Chrome).  
-* **C:Parallel/Variety:** If it’s a specific color or finish (e.g., Blue Shimmer, Holo).
-
-## ---
-
-**4\. Connecting Your Photos (The "PicURL" Hurdle)**
-
-Since you are using an iPhone, your photos are likely in iCloud or Google Photos. eBay's CSV tool **cannot** "browse" your phone for files; it needs a web link.
-
-**Options for Bulk Image Hosting:**
-
-1. **ImgBB or Cloudinary:** You can bulk-upload your card photos here and get a list of direct URLs to paste into your CSV.  
-2. **Self-Hosting:** If you have a personal site or server, upload them to a folder (e.g., /images/card001\_front.jpg) and use a formula to generate the URLs in your sheet.  
-3. **Dropbox/Google Drive:** This is tricky because the links aren't "direct" by default. You often have to modify the sharing link to make it "raw" for eBay to see it.
-
-## ---
-
-**5\. Pro-Tip: The "Master Template" Strategy**
-
-Create a "Master" tab in your spreadsheet where you enter your card scores and details. Use a separate "Export" tab that pulls that data into this CSV format using simple cell references (=Master\!A2).
-
-This keeps your raw data (with the grading formulas) safe while you generate a clean CSV for eBay.
-
-**Would you like me to write a Python script that takes a folder of images on your computer and automatically generates the PicURL list for your CSV?**
+This workflow has automated checks against local fixtures. Acceptance by a live Seller Hub account depends on its template, site and policies. For the connected listing workflow, see [checked eBay drafts](eBay-Checked-Drafts.md).
