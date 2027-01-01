@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import { startTestServer } from "./helpers/testServer.js";
 
 test("automation routes handle identify-price, listing generation, aging repricing, shipping, and action queue", async (t) => {
-  const { baseUrl } = await startTestServer(t, { dirPrefix: "cardvault-automation-", env: { PRICING_SOURCE: "sportscardspro" } });
+  const { baseUrl } = await startTestServer(t, { dirPrefix: "cardvault-automation-", env: { PRICING_SOURCE: "sportscardspro", SPORTSCARDSPRO_API_BASE: "", SPORTSCARDSPRO_API_KEY: "" } });
 
   const itemResponse = await fetch(`${baseUrl}/api/items`, {
     method: "POST",
@@ -45,7 +45,9 @@ test("automation routes handle identify-price, listing generation, aging reprici
   assert.equal(identifyResponse.status, 200);
   const identifyPayload = await identifyResponse.json();
   assert.equal(identifyPayload.identification.recommendation, "auto_accept_match");
-  assert.ok(identifyPayload.pricing.suggestedPrice > 0);
+  assert.equal(identifyPayload.pricing.outcome, "unavailable");
+  assert.equal(identifyPayload.pricing.suggestedPrice, 0, "Missing credentials must never produce simulated prices");
+  assert.equal(identifyPayload.pricing.latestSnapshot, null);
 
   const listingResponse = await fetch(`${baseUrl}/api/automation/listings/generate`, {
     method: "POST",

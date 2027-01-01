@@ -147,6 +147,7 @@ test("Canada Post native adapter reports missing shipment requirements", () => {
     "originPostalCode",
     "originAddress",
     "destinationPostalCode",
+    "destinationAddress",
     "serviceCode",
     "packageDimensions",
     "weightOz",
@@ -169,7 +170,7 @@ test("Canada Post native adapter rejects incomplete origin address", () => {
   });
 
   assert.equal(readiness.ok, false);
-  assert.deepEqual(readiness.missing, ["originAddress"]);
+  assert.deepEqual(readiness.missing, ["originAddress", "destinationAddress"]);
 });
 
 test("Canada Post native adapter builds Create Shipment XML from validated context", () => {
@@ -180,6 +181,7 @@ test("Canada Post native adapter builds Create Shipment XML from validated conte
       originPostalCode: "T2P 1J9",
       shipFrom: {
         name: "CardVault",
+        phone: "4035550123",
         addressLine1: "1 Arena Way",
         city: "Calgary",
         province: "AB",

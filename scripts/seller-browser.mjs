@@ -499,7 +499,7 @@ test("real local OCR reads a synthetic back via " + source + " without a paid ca
 }
 
 async function openSingleScan(t) {
-  const { page, home, button, tab } = await open(t);
+  const { page, home, button, tab, url } = await open(t);
   const calls = [], posts = [];
   await page.route("**/api/ai/status", (route) => route.fulfill({ json: {
     configured: false, openai: { configured: true }, anthropic: { configured: false },
@@ -537,7 +537,66 @@ async function openSingleScan(t) {
     await button("Retake " + side).waitFor();
     return dataUrl;
   }
-  return { page, button, upload, calls, posts };
+  return { page, button, upload, calls, posts, url };
+}
+
+for (const action of ["Save Card", "Save Only"]) {
+  test(action + " retains both photos on upload failure and reuses one card ID after a lost response", async t => {
+    const { page, url, button, upload } = await openSingleScan(t);
+    await upload("front", "blue");
+    await upload("back", "green");
+    await button("Skip").click();
+    await button("Continue").click();
+    const name = page.getByLabel("Name *", { exact: true });
+    await name.fill("Corrected player");
+    if (action === "Save Only") await button("Create Listing").click();
+    const uploadIds = [];
+    await page.route("**/api/images/*", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      uploadIds.push(route.request().url());
+      if (uploadIds.length === 2) return route.fulfill({ status: 503, json: { error: "Test photo unavailable" } });
+      return route.continue();
+    });
+    await button(action).click();
+    await page.getByText(/Test photo unavailable/).waitFor();
+    assert.equal((await api(url, "items")).length, 0);
+    if (action === "Save Card") assert.equal(await name.inputValue(), "Corrected player");
+    let lost = false;
+    await page.route("**/api/items", async route => {
+      if (lost || route.request().method() !== "POST") return route.continue();
+      lost = true;
+      const response = await route.fetch();
+      assert.equal(response.ok(), true);
+      return route.fulfill({ status: 502, json: { error: "Lost response" } });
+    });
+    await button(action).click();
+    await page.getByText(/Lost response/).waitFor();
+    const [saved] = await api(url, "items");
+    assert.equal(saved.name, "Corrected player");
+    // Force failure of the catalog cache only, after confirmed persistence.
+    await page.evaluate(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (["cv8_catalog", "cv8_snapshot_catalog"].includes(key)) throw new DOMException("Full", "QuotaExceededError");
+        return write.call(this, key, value);
+      };
+    });
+    await button(action).click();
+    await page.getByText(/Saved: Corrected player/).waitFor();
+    await page.getByText(/Offline copy unavailable/).waitFor();
+    assert.equal(new Set(uploadIds).size, 2);
+    assert.deepEqual((await api(url, "items")).map(item => item.id), [saved.id]);
+    assert.equal((await api(url, "listings")).length, 0);
+    const bytes = await Promise.all([saved.frontImgId, saved.backImgId].map(async id => {
+      const response = await fetch(url + "/api/images/" + id);
+      assert.equal(response.status, 200);
+      return Buffer.from(await response.arrayBuffer());
+    }));
+    assert.notDeepEqual(bytes[0], bytes[1]);
+    await page.reload();
+    await page.getByRole("tab", { name: "Cards", exact: true }).click();
+    await page.locator(".catalog-entry").filter({ hasText: saved.name }).waitFor();
+  });
 }
 
 test("Scan sends only an opted-in pair, reuses it on retake and preserves corrections without pricing", async (t) => {
@@ -883,14 +942,15 @@ test("batch review keeps pricing optional, deduplicates research, and preserves 
   }
   await page.getByText(/Lots and quantity listings/).click();
   await button("Hold 2 for quantity listing").click();
-  await button("Export group CSV").waitFor();
-  assert.equal(await button("Save 0 reviewed drafts").isDisabled(), true);
+  await button("Export packing list").waitFor();
+  await button("Save quantity draft").waitFor();
+  assert.equal(await button("Save selected (0)").isDisabled(), true);
   await page.getByText(/Batch saved on this browser/).waitFor();
   await home();
   await tab("Batch").click();
-  await page.getByText(/Lots and quantity listings/).click();
+  await page.getByText(/Lots and quantity listings.*1 held/).waitFor();
   await button("Release group").click();
-  await button("Save 2 reviewed drafts").waitFor();
+  await button("Save selected (2)").waitFor();
   assert.equal(await rows.count(), 2);
   assert.equal(searches.length, 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -952,4 +1012,135 @@ test("batch costs stay local, scale with the plan and keep settings separate fro
   await button("Restore calculator defaults").click();
   assert.equal(await amount.innerText(), "C$0.378");
   assert.deepEqual(paid, []);
+});
+
+test("a mixed stack transfers paired photos between devices and retries one lost save", async t => {
+  const size = process.env.CARDVAULT_STACK_SIZE === "100" ? 100 : 10;
+  const keep = size * 7 / 10;
+  const { page, url, home, tab, button } = await open(t);
+  page.setDefaultTimeout(size === 100 ? 90000 : 20000);
+  await home();
+  await tab("Batch").click();
+  await page.locator(".storage-sequence summary").click();
+  await page.getByLabel("Location prefix").fill("R-");
+  await page.getByLabel("Starting number").fill("1");
+  await button("Enable numbering").click();
+  await page.getByLabel("Front/back pairs in selection order").check();
+  const images = await page.evaluate(count => Array.from({ length: count }, (_, i) => {
+    const c = document.createElement("canvas");
+    c.width = 200; c.height = 300;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "hsl(" + i * 18 + ",90%,55%)";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "black";
+    ctx.fillText("Photo " + i, 20, 100);
+    return c.toDataURL();
+  }), 2 * size);
+  await page.locator(".batch-intake input[type=file]").setInputFiles(images.map((photo, i) => ({
+    name: i + ".png", mimeType: "image/png", buffer: Buffer.from(photo.split(",")[1], "base64"),
+  })));
+  const rows = page.locator(".batch-row");
+  await rows.nth(size - 1).waitFor();
+  for (let i = 0; i < size; i++) {
+    const row = rows.nth(i);
+    if (i < keep) await row.getByRole("button", { name: "Keep in collection", exact: true }).click();
+    await row.locator("summary").first().click();
+    await row.getByLabel("Card / player name").fill("Rookie " + Math.max(1, i));
+    if (i < 2) await row.getByLabel("Parallel / variant").fill(i ? "Gold" : "Silver");
+    if (i >= keep) {
+      await row.getByLabel("Inspected condition").selectOption("near_mint");
+      await row.getByLabel("I inspected this condition").check();
+      await row.getByLabel("Selling price (CAD)").fill("30");
+      await row.getByLabel("Estimated postage (CAD)").fill("3");
+    }
+    await row.getByLabel("Exact identity and variant reviewed").check();
+    await row.locator("summary").first().click();
+  }
+  const submit = "Save selected (" + size + ")";
+  await button(submit).waitFor();
+  await page.getByText(/Share or resume a batch/).click();
+  await button("Share batch").click();
+  await button("Update shared batch").waitFor();
+  assert.deepEqual(await api(url, "items"), []);
+  const other = await page.context().browser().newPage({ viewport: { width: 1280, height: 820 } });
+  other.setDefaultTimeout(size === 100 ? 90000 : 18000);
+  await other.route("**/*", r => r.request().url().startsWith(url + "/") ? r.continue() : r.abort());
+  await other.goto(url);
+  await other.locator(".seller-stages").waitFor();
+  await other.getByRole("tab", { name: "Batch", exact: true }).click();
+  await other.getByText(/Share or resume a batch/).click();
+  await other.getByRole("button", { name: "Resume", exact: true }).click();
+  const first = other.locator(".batch-row").first();
+  await first.locator("summary").first().click();
+  await first.getByLabel("Parallel / variant").fill("Ice");
+  await first.getByLabel("Exact identity and variant reviewed").check();
+  let lost = false;
+  await other.route("**/api/batch/cards", async route => {
+    if (lost) return route.continue();
+    lost = true;
+    assert.ok((await route.fetch()).ok());
+    return route.fulfill({ status: 503, json: { error: "Retry after interruption" } });
+  });
+  await other.getByRole("button", { name: submit }).click();
+  await other.getByText("Retry after interruption", { exact: true }).waitFor();
+  await other.getByRole("button", { name: "Save selected (1)" }).click();
+  await other.getByRole("button", { name: "Save selected (0)" }).waitFor();
+  await other.getByText(/1 added to collection, 0 drafts saved/).waitFor();
+  const catalog = await api(url, "items");
+  const listings = await api(url, "listings");
+  assert.equal(catalog.length, size);
+  assert.deepEqual(catalog.filter(c => c.name === "Rookie 1").map(c => c.parallel).sort(), ["Gold", "Ice"]);
+  assert.equal(listings.length, size - keep);
+  assert.ok(listings.every(row => row.status === "draft" && !row.externalListingId));
+  const ids = catalog.flatMap(card => [card.frontImgId, card.backImgId]);
+  assert.equal(new Set(ids).size, 2 * size);
+  const photoBytes = await Promise.all(ids.map(async id => {
+    const res = await fetch(url + "/api/images/" + id);
+    assert.ok(res.ok);
+    return Buffer.from(await res.arrayBuffer()).toString("base64");
+  }));
+  assert.equal(new Set(photoBytes).size, 2 * size);
+  t.diagnostic(size + " cards, " + keep + " collection only, " + listings.length + " drafts, " + ids.length + " photos");
+  await home();
+  await tab("Cards").click();
+  await page.getByRole("searchbox", { name: "Search collection" }).fill("R-001");
+  await page.waitForFunction(() => document.querySelectorAll(".catalog-entry").length === 1);
+  assert.match(await page.locator(".catalog-entry").innerText(), /Rookie 1/);
+});
+
+test("an edited copy keeps location and cost through Home draft preparation and a verified backup", async t => {
+  const { page, url, home, tab, button, settings } = await open(t);
+  await api(url, "items", { id: "rookie", name: "Synthetic Rookie", type: "sports", set: "Futures", year: "2024",
+    number: "007", costBasisKnown: false, priceEstimate: { mid: 12 } });
+  await home();
+  await tab("Cards").click();
+  await page.locator(".catalog-entry").click();
+  await button("Edit card").click();
+  await page.getByLabel("Parallel / variant", { exact: true }).fill("Gold");
+  await page.getByLabel("Storage location", { exact: true }).fill("Box 27 · Divider B");
+  await page.getByLabel("Cost (CAD)", { exact: true }).fill("3.50");
+  await button("Save changes").click();
+  await button("Edit card").waitFor();
+  await tab("Home").click();
+  await page.getByLabel("Asking price for Synthetic Rookie").fill("30");
+  await page.getByLabel("Condition for Synthetic Rookie").selectOption("near_mint");
+  await page.locator(".seller-card-select input").first().check();
+  await page.locator(".seller-save-bar input").check();
+  await button("Save 1 draft").click();
+  await page.getByText(/1 draft saved/).waitFor();
+  const [saved] = await api(url, "items");
+  assert.equal(saved.storageLocation, "Box 27 · Divider B");
+  assert.equal(saved.costBasis, 3.5);
+  assert.equal(saved.parallel, "Gold");
+  assert.equal(saved.priceEstimate?.mid, undefined);
+  const [draft] = await api(url, "listings");
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.cardId, saved.id);
+  assert.match(draft.listingTitle, /Gold/);
+  await settings();
+  await button("Back up now").click();
+  await page.getByText("Backup created and verified.").waitFor();
+  await button("Verify selected backup").click();
+  await page.getByText(/Verified the database/).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });

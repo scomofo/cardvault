@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import Database from "better-sqlite3";
 import { startTestServer } from "./helpers/testServer.js";
 
 import { loadServerSalesState } from "../src/lib/salesViewState.js";
@@ -14,8 +13,8 @@ async function requestJson(baseUrl, path, options = {}) {
   return response.json();
 }
 
-test("Sales refresh loader sees marketplace sold sync state across all server-backed collections", async (t) => {
-  const { baseUrl, dbPath } = await startTestServer(t, { dirPrefix: "cardvault-sales-refresh-" });
+test("Sales refresh sees an explicitly confirmed sale on a disconnected draft across every collection", async (t) => {
+  const { baseUrl } = await startTestServer(t, { dirPrefix: "cardvault-sales-refresh-" });
 
   await requestJson(baseUrl, "/api/items", {
     method: "POST",
@@ -54,9 +53,12 @@ test("Sales refresh loader sees marketplace sold sync state across all server-ba
     body: JSON.stringify({ listingId: "refresh-sync-listing", marketplace: "ebay" }),
   });
 
-  const db = new Database(dbPath);
-  db.prepare("UPDATE listings SET sold_price = ? WHERE id = ?").run(119.99, "refresh-sync-listing");
-  db.close();
+  await requestJson(baseUrl, "/api/sales/manual", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "s", orderId: "o", cardId: "refresh-sync-item", listingId: "refresh-sync-listing",
+      salePrice: 119.99, date: new Date().toISOString(), platform: "ebay" }),
+  });
 
   const syncPayload = await requestJson(baseUrl, "/api/marketplaces/sync", {
     method: "POST",

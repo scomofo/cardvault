@@ -171,3 +171,102 @@ test("a secondary card in an unpaid eBay order cannot be sold separately", async
   assert.equal((await request(baseUrl, "/orders")).length, 1);
   assert.equal((await request(baseUrl, "/orders"))[0].paymentStatus, "awaiting_payment");
 });
+
+test("manual sales check every real or uncertain channel for the physical card", async (t) => {
+  const { db, baseUrl, attempt } = await setup(t);
+  db.prepare(`INSERT INTO listing_channels(id,listing_id,marketplace,status,external_listing_id)
+              VALUES ('channel','listing-1','ebay','active','123')`).run();
+  await request(baseUrl, "/sales/manual", attempt.sale, 409);
+  await request(baseUrl, "/sales/manual", { ...attempt.sale, listingId: null }, 409);
+  db.prepare("UPDATE listing_channels SET status='publish_unknown',external_listing_id=NULL").run();
+  await request(baseUrl, "/sales/manual", attempt.sale, 409);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sales").get().n, 0);
+  db.prepare("UPDATE listing_channels SET status='ended'").run();
+  await request(baseUrl, "/sales/manual", { ...attempt.sale, listingId: null }, 201);
+});
+
+test("unknown manual basis stays pending through settlement and the original sale remains replayable", async (t) => {
+  const { db, baseUrl, attempt } = await setup(t, false);
+  db.prepare("UPDATE user_items SET cost_basis=0, cost_basis_known=0").run();
+  const receipt = await request(baseUrl, "/sales/manual", attempt.sale, 201);
+  assert.equal(receipt.sale.netProfit, null);
+  assert.equal(receipt.item.profitRealized, null);
+  const orderPath = "/orders/" + receipt.order.id;
+  const salePath = "/sales/" + receipt.sale.id;
+  const statement = { confirmed: true, revision: 0, refund: 0, payout: 46, fees: 4, returnStatus: "none" };
+  await request(baseUrl, orderPath + "/settlement", statement);
+  await request(baseUrl, orderPath + "/settlement", statement, 409);
+  await request(baseUrl, orderPath, undefined, 409, "DELETE");
+  await request(baseUrl, salePath, undefined, 409, "DELETE");
+  const retry = await request(baseUrl, "/sales/manual", attempt.sale);
+  assert.equal(retry.sale.fees, 4);
+  assert.equal(retry.sale.netProfit, null);
+  assert.equal(retry.order.settledPayout, 46);
+});
+
+test("restocking requires receipt and a full refund, preserves original sale and carries basis only once", async (t) => {
+  const { baseUrl, attempt } = await setup(t);
+  const { order, sale } = await request(baseUrl, "/sales/manual", attempt.sale, 201);
+  const path = "/orders/" + order.id;
+  const intent = { confirmed: true, revision: 1, saleIds: [sale.id], location: "Returns A" };
+  await request(baseUrl, path + "/restock", intent, 409);
+  const settlement = { confirmed: true, payout: 0, fees: 0, revision: 0, refund: sale.salePrice, returnStatus: "received" };
+  await request(baseUrl, path + "/settlement", { ...settlement, refund: 7 }, 409);
+  await request(baseUrl, path + "/settlement", settlement);
+  await request(baseUrl, path + "/restock", { ...intent, confirmed: false }, 409);
+  await request(baseUrl, path + "/restock", { ...intent, saleIds: [sale.id, "wrong-order"] }, 409);
+  assert.equal((await request(baseUrl, "/items")).length, 1);
+  const { copies } = await request(baseUrl, path + "/restock", intent);
+  assert.equal(copies.length, 1);
+  assert.equal(copies[0].reused, false);
+  const replay = await request(baseUrl, path + "/restock", intent);
+  assert.equal(replay.copies[0].itemId, copies[0].itemId);
+  assert.equal(replay.copies[0].reused, true);
+  const items = await request(baseUrl, "/items");
+  assert.equal(items.length, 2);
+  const returned = items.find((item) => item.id === copies[0].itemId);
+  assert.equal(returned.status, "inventory");
+  assert.equal(returned.storageLocation, "Returns A");
+  assert.equal(returned.costBasis, 15);
+  assert.equal(returned.costBasisKnown, true);
+  assert.equal(returned.conditionKnown, false);
+  assert.equal(returned.listingStatus, "not_listed");
+  assert.equal(items.find((item) => item.id === sale.cardId).status, "sold");
+  const [original] = await request(baseUrl, "/sales");
+  assert.equal(original.netProfit, -2);
+  assert.equal(original.id, sale.id);
+  const orders = await request(baseUrl, "/orders");
+  assert.equal(orders[0].restocked[0].itemId, returned.id);
+  const restored = await startTestServer(t, { dirPrefix: "cardvault-return-restore-" });
+  const portable = { restoreEmpty: true, catalog: items, listings: await request(baseUrl, "/listings"),
+    orders, sales: [original], trades: [], watchlist: [], gradings: [], purchases: [] };
+  await request(restored.baseUrl, "/migrate", { ...portable, orders: [{ ...orders[0], refundAmount: 500 }] }, 500);
+  assert.deepEqual(await request(restored.baseUrl, "/items"), []);
+  await request(restored.baseUrl, "/migrate", portable);
+  assert.equal((await request(restored.baseUrl, path + "/restock", intent)).copies[0].itemId, returned.id);
+  assert.equal((await request(restored.baseUrl, "/items")).length, 2);
+  await request(baseUrl, path + "/settlement", { ...settlement, revision: 1, returnStatus: "expected" }, 409);
+  const second = await request(baseUrl, "/sales/manual", { ...attempt.sale, id: "resale", orderId: "resale-order",
+    cardId: returned.id, listingId: null, salePrice: 20, fees: 1, shippingCost: 0 }, 201);
+  assert.equal(second.sale.netProfit, 4);
+  await request(baseUrl, path + "/restock", intent);
+  assert.equal((await request(baseUrl, "/items")).length, 2);
+});
+
+test("portable restore holds unverified paid orders and preserves unknown financials", async (t) => {
+  const { baseUrl } = await startTestServer(t, { dirPrefix: "cardvault-order-restore-" });
+  await request(baseUrl, "/migrate", {
+    restoreEmpty: true, catalog: [], listings: [], trades: [], watchlist: [], gradings: [], purchases: [],
+    orders: [
+      { id: "provider", platform: "ebay", externalOrderId: "external", paymentStatus: "paid" },
+      { id: "labelled", platform: "local", labelStatus: "purchased", paymentStatus: "paid" },
+    ],
+    sales: [{ id: "unknown", salePrice: 10, costBasis: null, netProfit: null, payoutAmount: null }],
+  });
+  const orders = await request(baseUrl, "/orders");
+  assert.deepEqual(orders.map((order) => order.paymentStatus), ["needs_review","needs_review"]);
+  const [sale] = await request(baseUrl, "/sales");
+  assert.equal(sale.costBasis, null);
+  assert.equal(sale.netProfit, null);
+  assert.equal(sale.payoutAmount, null);
+});

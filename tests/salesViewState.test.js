@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   buildManualSaleFulfillment,
+  saleSummary,
   summarizeMarketplaceCrosspostResults,
   loadServerSalesState,
   summarizeMarketplaceSyncResults,
@@ -219,4 +220,14 @@ test("buildManualSaleFulfillment creates a pending shipment task for a confirmed
   assert.equal(result.order.listingId, "listing-1");
   assert.equal(result.order.itemId, "item-1");
   assert.equal(result.order.fulfillmentStatus, "pending");
+});
+
+test("sale totals subtract each refund once and hold orders with incomplete costs", () => {
+  const sales = [{ orderId: "A", salePrice: 10, netProfit: 6 }, { orderId: "A", salePrice: 5, netProfit: 1 }];
+  const orders = [{ id: "A", paymentStatus: "refunded", settlementSource: "seller", refundAmount: 3 }];
+  assert.deepEqual(saleSummary(sales, orders), { lines: sales, waiting: 0, revenue: 12, profit: 7 });
+  assert.equal(saleSummary(sales, [{ id: "A", paymentStatus: "needs_review" }]).revenue, 0);
+  sales[1].netProfit = null;
+  assert.equal(saleSummary(sales, orders).profit, null);
+  assert.equal(saleSummary(sales, orders).waiting, 2);
 });

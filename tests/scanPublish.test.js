@@ -5,17 +5,17 @@ import {
   applyChannelToListing,
   getPublishTarget,
   isStubChannel,
-  publishScanListing,
+  saveScanDraft, finishScanSave,
   summarizePublishOutcome,
 } from "../src/lib/scanPublish.js";
 
-test("getPublishTarget offers live eBay publish only when connected", () => {
+test("getPublishTarget opens eBay review regardless of connection", () => {
   assert.deepEqual(getPublishTarget("ebay", { useServer: true, ebayConnected: true }), {
     marketplace: "ebay",
     label: "eBay",
-    mode: "live",
+    mode: "review",
   });
-  assert.equal(getPublishTarget("ebay", { useServer: true, ebayConnected: false }), null);
+  assert.equal(getPublishTarget("ebay", { useServer: true, ebayConnected: false }).mode, "review");
 });
 
 test("getPublishTarget queues handoff marketplaces in server mode", () => {
@@ -124,46 +124,38 @@ test("applyChannelToListing maps snake_case channel rows onto the local listing"
   );
 });
 
-test("publishScanListing creates the item, then the listing, then publishes", async () => {
+test("scan to eBay saves and opens the exact review without sending an unchecked publish", async () => {
+  const listing = { id: "draft-7", platform: "ebay", status: "draft" };
   const calls = [];
-  const channel = { status: "active" };
-  const result = await publishScanListing({
-    itemsAPI: { create: async (item) => calls.push(["item", item.id]) },
-    listingsAPI: { create: async (record) => calls.push(["listing", record.id]) },
-    marketplacesAPI: {
-      publish: async (body) => {
-        calls.push(["publish", body.listingId, body.marketplace]);
-        return channel;
-      },
-    },
-    item: { id: "item-1" },
-    listingRecord: { id: "listing-1" },
-    marketplace: "ebay",
-  });
-  assert.deepEqual(calls, [
-    ["item", "item-1"],
-    ["listing", "listing-1"],
-    ["publish", "listing-1", "ebay"],
-  ]);
-  assert.equal(result, channel);
+  const actions = {
+    listing,
+    listingsAPI: { create: async (row) => { calls.push(["save", row]); return row; } },
+    marketplacesAPI: { publish: async () => assert.fail("No marketplace create is allowed from Scan") },
+    hydrate: (row) => calls.push(["hydrate", row]), navigate: (target) => calls.push(["navigate", target]),
+  };
+  await saveScanDraft(actions);
+  assert.deepEqual(calls, [["save", listing], ["hydrate", listing], ["navigate", { view: "sales", focus: { type: "listing", id: listing.id } }]]);
+  calls.length = 0;
+  actions.listingsAPI.create = async () => { throw new Error("lost response"); };
+  await assert.rejects(saveScanDraft(actions), /lost response/);
+  assert.deepEqual(calls, []);
 });
-
-test("publishScanListing stops before publish when the listing create fails", async () => {
+test("a failed scan save leaves the editor available for retry and clears once after success", async () => {
+  let clears = 0;
+  const reset = () => clears++;
+  await finishScanSave(async () => null, reset);
+  await assert.rejects(finishScanSave(async () => { throw new Error("storage"); }, reset), /storage/);
+  assert.equal(clears, 0);
+  await finishScanSave(async () => ({ id: "one" }), reset);
+  assert.equal(clears, 1);
+});
+test("a partner handoff queues only after creating the draft", async () => {
   const calls = [];
-  await assert.rejects(
-    publishScanListing({
-      itemsAPI: { create: async () => calls.push("item") },
-      listingsAPI: {
-        create: async () => {
-          throw new Error("listing create failed");
-        },
-      },
-      marketplacesAPI: { publish: async () => calls.push("publish") },
-      item: { id: "item-1" },
-      listingRecord: { id: "listing-1" },
-      marketplace: "ebay",
-    }),
-    /listing create failed/,
-  );
-  assert.deepEqual(calls, ["item"]);
+  await saveScanDraft({
+    listing: { id: "one", platform: "comc" },
+    listingsAPI: { create: async (row) => { calls.push(row.id); return row; } },
+    marketplacesAPI: { publish: async (data) => { calls.push(data); return { status: "handoff_ready" }; } },
+    hydrate() {},
+  });
+  assert.deepEqual(calls, ["one", { listingId: "one", marketplace: "comc" }]);
 });

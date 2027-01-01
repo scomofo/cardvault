@@ -24,7 +24,7 @@ test("draft outcome separates profit from proceeds and leaves postage explicit",
   });
   assert.deepEqual(estimateDraftOutcome({ price: 10, feeRate: 0.1 }), {
     proceedsBeforePostage: 9,
-    profitBeforePostage: 9,
+    profitBeforePostage: null,
     hasCostBasis: false,
   });
   assert.equal(estimateDraftOutcome({ price: 10, feeRate: 0.1, costBasis: -1 }), null);
