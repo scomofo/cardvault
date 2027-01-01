@@ -32,3 +32,11 @@ jobs:
       - run: npm run build
 
       - run: npm test
+
+      - run: npm run test:browser
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+
+      - run: npm run test:scale
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
