@@ -18,6 +18,14 @@ Open **Batch** for photos, manual entry or existing inventory. One queue can hol
 
 Individual drafts can be checked in **Sales** or **Batch → Check and publish saved drafts**. [Reviewed batch publication](Batch-Publish.md) describes the eBay Canada limits, provider requests and final approval. **Scan → Save & review eBay draft** opens the individual draft in Sales. A failed scan save retains the editor for retry.
 
+## Time a stack
+
+Choose **Start timer** in Batch before you begin handling cards. Leave it running through capture, review and save. Pause for breaks and any waiting you want to exclude. Switching away from Batch or hiding the browser tab pauses the timer. The latest result for each batch stays in this tab until you start a new timer or close the tab.
+
+Choose an exception such as **Read failed** in the timer to work through just those cards. Each option shows the remaining count and total time you spent in that filter. The longest timed category appears first. If a card has several problems, only the active filter gets the time. When the last matching row clears, the timer returns to general work. Choose **Show all cards** to leave the filter. Filtering preserves selections, so check the selected count before applying changes.
+
+Choose **Finish timing** after saving. If you timed exceptions, the result highlights the longest review and suggests a change for that issue. The pace is timed minutes and seconds multiplied by 100 and divided by distinct physical cards saved while the timer ran. Keeps, individual drafts and each copy in a group count. Previously saved rows, failed saves and saves while paused add nothing. Clearing saved rows leaves the count intact. Compare similar stacks and use the same pause rules each time. Average ID time still measures identification separately.
+
 ## Switch devices
 
 Use the [same private server](Private-Hosting.md) on both devices. Separate app installations have independent data.

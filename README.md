@@ -137,6 +137,8 @@ CardVault checks local references and up to 500 recent results for identical pho
 
 ### Check batch performance
 
+Choose **Start timer** in Batch to measure work from capture through review and save. Focus on one exception at a time to see where your minutes go. **Finish timing** shows the pace per 100 saved cards. [How intake timing works](docs/Batch-Intake.md#time-a-stack)
+
 Return to **Batch** after capture. The dashboard covers photo cards still in this queue, including saved drafts until you clear them. Filters and selection do not change it. Retaking a photo clears the old result. A retry replaces it.
 
 - **Local matches** measures how many completed reads matched on this device. Failed reads stay in the denominator. The summary also shows matches that reused earlier results without another API call.

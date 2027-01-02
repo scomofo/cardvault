@@ -32,7 +32,7 @@ const fileData = (file) => new Promise((resolve, reject) => {
 });
 const mergeRecord = (records, record) => [record, ...records.filter((item) => item.id !== record.id)];
 
-export function useBatchDraft() {
+export function useBatchDraft(onCardsSaved) {
   const data = useData(), toast = useToast();
   const { getFeeRate } = useFeeModels(data.useServer);
   const auto = useAutoIdentify();
@@ -192,6 +192,7 @@ export function useBatchDraft() {
       current.current.data.hydrateCollections({ catalog: saved.items }, { merge: true });
       await store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.groupHold?.id === group.id
         ? { ...row, selected: false, stage: "saved", error: null, savedGroup: saved.id } : row) }));
+      onCardsSaved?.(session.id, members);
       await finishSave();
       current.current.toast.success("Group saved. Export it from Group drafts below.");
       return saved;
@@ -359,6 +360,7 @@ export function useBatchDraft() {
           await store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.id === entry.id ? {
             ...row, stage: "saved", selected: false, error: null, savedListing: result.listing,
           } : row) }));
+          onCardsSaved?.(session.id, [entry]);
           if (!result.listing) kept++;
         },
         onError: (entry, error) => store.mutate((value) => ({ ...value, entries: value.entries.map((row) => row.id === entry.id ? { ...row, error: error.message } : row) })),
