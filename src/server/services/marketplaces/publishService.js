@@ -338,6 +338,10 @@ export async function publishListingToMarketplace(listingId, marketplace, option
   assertHandoffNotLocked(marketplace, existingChannel, "publish");
 
   const adapter = getMarketplaceAdapter(marketplace);
+  if (marketplace === "shopify" && existingChannel?.external_listing_id &&
+    existingChannel.external_listing_id !== adapter.buildExternalId(listingId)) {
+    throw new Error("This Shopify listing already has a reference. Manage it in Shopify.");
+  }
   const existingRealEbayId = marketplace === "ebay" && existingChannel?.external_listing_id
     && existingChannel.external_listing_id !== `${marketplace}-${listingId.slice(0, 12)}`;
   if (existingRealEbayId && ["active", "revised", "sold", "ended"].includes(existingChannel.status)) return existingChannel;
@@ -397,7 +401,7 @@ export async function publishListingToMarketplace(listingId, marketplace, option
     throw error;
   }
   // A disconnected adapter may only prepare a draft, never claim it is live.
-  if (marketplace === "ebay" && !liveEbay) result = { ...result, status: "draft" };
+  if ((marketplace === "ebay" && !liveEbay) || marketplace === "shopify") result = { ...result, status: "draft" };
   const channelId = upsertChannel({
     listingId,
     marketplace,

@@ -48,7 +48,7 @@ blocks a sold/ended channel from reverting to active, revised, or draft.
 
 ## Recording a sale
 
-Manual confirmation stores the sale, order, tracking and card state together. Retrying a lost reply reuses the same IDs. A manual entry records payment locally. Refresh eBay orders from Sales to check for payment changes or cancellations. A matched order with several cards shares a parcel, with one sale per card. Unpaid, unclear, refunded and cancelled orders stay out of the shipping queue. Reconcile historical refunds and ambiguous matches with the marketplace.
+Manual confirmation stores the sale, order, tracking and card state together. Retrying a lost reply reuses the same IDs. A manual entry records payment locally. Connected sellers get [automatic eBay order checks](Seller-Orders.md) while the app is visible. A seller can also refresh in Sales. A matched order with several cards shares a parcel, with one sale per card. Unpaid, unclear, refunded and cancelled orders stay out of the shipping queue. Use the statement form in Sales to reconcile fees, payouts, item refunds and physical returns. Confirm ambiguous matches in Seller Hub.
 
 ## Shipping and fulfillment
 
@@ -69,8 +69,7 @@ using **Review and retry label**. The API requires both a retry request and an
 explicit no-existing-label confirmation. Active claims have a 120-second guard.
 The **Confirm dispatched** action is separate and requires explicit physical
 handoff confirmation. Entering a tracking number while recording a sale no longer
-marks the order shipped. Dispatch confirmation is local state; this change does
-not implement new carrier tracking or eBay fulfillment-upload integrations.
+marks the order shipped. Dispatch confirmation records the physical handoff locally. For a verified eBay order, use **Send tracking to eBay** separately to report the fulfillment. Review the order, environment and tracking number first. See [seller orders](Seller-Orders.md) for combining orders and recovering from uncertain uploads.
 
 Legacy shipment rows, including any old synthetic labels/tracking, are **not**
 automatically identified or repaired. Review suspicious existing records against

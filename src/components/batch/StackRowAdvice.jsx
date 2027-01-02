@@ -2,7 +2,7 @@ import { conditionLabel } from "../../lib/batchDraft";
 import { researchTerms } from "../../lib/stackPlan";
 
 const routes = {
-  single: "Sell individually", held: "On hold", quantity: "Quantity listing", player: "Player lot", team: "Team lot",
+  keep: "Keep in collection", single: "Sell individually", held: "On hold", quantity: "Quantity listing", player: "Player lot", team: "Team lot",
   bulk: "Set aside for bulk", review: "Review first", unpriced: "Choose an asking price", costs: "Add shipping costs",
 };
 

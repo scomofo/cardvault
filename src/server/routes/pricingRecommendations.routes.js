@@ -31,10 +31,10 @@ export function registerPricingRecommendationsRoutes(app) {
                 pr.created_at,
                 ui.name AS item_name, ui.card_set AS item_set, ui.condition,
                 ui.suggested_listing_price, ui.market_price
-         FROM pricing_recommendations pr
+         FROM supported_prices pr
          JOIN user_items ui ON ui.id = pr.item_id
          WHERE pr.id IN (
-           SELECT pr2.id FROM pricing_recommendations pr2
+           SELECT pr2.id FROM supported_prices pr2
            WHERE pr2.item_id = pr.item_id AND pr2.strategy = pr.strategy
            ORDER BY pr2.created_at DESC, pr2.id DESC LIMIT 1
          )
@@ -52,7 +52,7 @@ export function registerPricingRecommendationsRoutes(app) {
 
   app.post("/api/pricing-recommendations/:id/apply", (req, res) => {
     try {
-      const recommendation = get("SELECT * FROM pricing_recommendations WHERE id = ?", [req.params.id]);
+      const recommendation = get("SELECT * FROM supported_prices WHERE id = ?", [req.params.id]);
       if (!recommendation) return res.status(404).json({ error: "Recommendation not found" });
 
       const price = Number((recommendation.recommended_price_cents / 100).toFixed(2));

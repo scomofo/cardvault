@@ -9,14 +9,11 @@ export function buildListingDescription(item) {
     item.year ? `Year: ${item.year}` : null,
     item.card_number ? `Card #: ${item.card_number}` : null,
     item.parallel ? `Parallel: ${item.parallel}` : null,
-    item.condition ? `Condition: ${item.condition}` : null,
+    item.condition && item.condition_known !== 0 && !item.grade ? `Condition: ${item.condition}` : null,
   ].filter(Boolean);
 
   return [
     headline,
-    "Shipped safely in a penny sleeve, top loader, and protective mailer.",
-    "Combined shipping is available on multiple card orders.",
-    "30 day returns accepted unless otherwise noted.",
     ...details,
     "Please review photos for exact card condition.",
   ].join("\n");

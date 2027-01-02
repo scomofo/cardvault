@@ -2,7 +2,7 @@ import { createChangeJournal } from "./changeJournal.js";
 
 async function write(api, { id, before, local, offline }) {
   if (local) {
-    if (!before && offline && api.prepareCreate) await api.prepareCreate(local);
+    if (offline && api.prepareCreate) await api.prepareCreate(local, before);
     return before ? api.update(id, local) : api.create(local);
   }
   try {
@@ -102,7 +102,7 @@ export function createSyncEngine({ onSyncStateChange, ...options } = {}) {
   }
 
   return {
-    clearTimers, flushSync, replay, scheduleCollectionSync, scheduleValueSync, setSnapshot,
+    clearTimers, flushSync, replay, scheduleCollectionSync, scheduleValueSync, setSnapshot, restoreCache: journal.restoreCache,
     pending: journal.pending, pendingRows: journal.pendingRows, hydrate: journal.hydrate, rows: journal.rows, status: journal.status, acceptServer: journal.acceptServer,
   };
 }

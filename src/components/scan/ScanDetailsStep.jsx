@@ -33,6 +33,11 @@ export default function ScanDetailsStep({
             ["Sport", "sport"],
             ["Manufacturer", "manufacturer"],
             ["Team", "team"],
+            ["Serial number", "serialNumber"],
+            ["Storage location", "storageLocation"],
+            ["Grading company", "gradingCompany"],
+            ["Assigned grade", "grade"],
+            ["Certificate number", "certNumber"],
           ].map(([label, key]) => (
             <label key={key} className="fld">
               <span className="lbl">{label}</span>
@@ -61,8 +66,10 @@ export default function ScanDetailsStep({
         </div>
 
         <div className="form-section">
-          <div className="lbl">Condition</div>
+          <div className="lbl">Inspected raw condition</div>
+          <p className="text-xs text-dim">Leave blank if unknown. For a slab, enter the label details above.</p>
           <div className="chip-row">
+            <button className={`chip ${!card.condition ? "active" : ""}`} onClick={() => onCardChange("condition", "")}>Unknown</button>
             {CONDITIONS.map((condition) => (
               <button
                 key={condition.v}
@@ -91,7 +98,7 @@ export default function ScanDetailsStep({
               className="inp"
               type="number"
               step="0.01"
-              value={card.costBasis}
+              placeholder="Unknown" min="0" value={card.costBasis}
               onChange={(event) => onCostBasisChange(event.target.value)}
             />
           </label>
@@ -158,7 +165,7 @@ export default function ScanDetailsStep({
         <button className="btn btn-primary btn-lg flex-1" disabled={saving} onClick={onSave}>
           Save Card
         </button>
-        <button className="btn btn-outline btn-lg flex-1" onClick={onCreateListing}>
+        <button className="btn btn-outline btn-lg flex-1" disabled={saving} onClick={onCreateListing}>
           Create Listing <IconChevron size={14} />
         </button>
       </div>

@@ -1,195 +1,95 @@
 import { useState, useMemo } from "react";
 import { useData } from "../lib/DataContext";
-import { fmtShort } from "../lib/utils";
-import { IconCheck, Spinner } from "./Icons";
+import { marketplacesAPI } from "../lib/api";
+import { download } from "../lib/utils";
+import { buildDraftContent, ungradedCardCondition } from "../lib/listingContent";
+import { ebayCsvBlock, exportFingerprint, genEbayCSV } from "../lib/ebayCsv";
+import { filterCatalog } from "../lib/catalogState";
+import { useToast } from "./Toast";
 
-// eBay 2026 condition descriptor mappings (mirrors cv-service/ebay_engine.py)
-function centeringDesc(score) {
-  if (score >= 9.5) return "Gem Mint Centering";
-  if (score >= 9.0) return "Well Centered";
-  if (score >= 7.0) return "Slightly Off Center";
-  return "Off Center";
-}
-
-function cornerDesc(score) {
-  if (score >= 9.5) return "Sharp";
-  if (score >= 8.5) return "Slightly Rounded";
-  return "Rounded";
-}
-
-function edgeDesc(score) {
-  if (score >= 9.5) return "None";
-  if (score >= 8.5) return "Minor";
-  return "Moderate";
-}
-
-function conditionId(grade) {
-  if (grade >= 9.5) return 2750;
-  if (grade >= 8.0) return 3000;
-  if (grade >= 6.0) return 4000;
-  return 5000;
-}
-
-function buildCsv(cards, currency, shipFrom) {
-  const site = currency === "CAD" ? "Country=CA|Currency=CAD" : "Country=US|Currency=USD";
-  const category = currency === "CAD" ? "213" : "212";
-  const shipService = currency === "CAD" ? "CA_StandardInternationalFlat" : "USPSFirstClass";
-  const shipCost = currency === "CAD" ? "4.99" : "3.99";
-  const location = shipFrom || "Alberta, Canada";
-
-  const header = [
-    `Action(SiteID=US|${site})`, "Category", "Title", "Description", "ConditionID",
-    "Format", "StartPrice", "Quantity", "Duration", "Location",
-    "ShippingService-1:Option", "ShippingService-1:Cost", "DispatchTimeMax",
-    "ReturnsAcceptedOption", "C:Player", "C:Season", "C:Set", "C:Parallel/Variety",
-    "C:Graded", "C:Centering", "C:Corner_Sharpness", "C:Edge_Chipping",
-  ];
-
-  const rows = cards.map((c) => {
-    const title = [c.year, c.set, c.name, c.number && `#${c.number}`, c.parallel]
-      .filter(Boolean).join(" ").slice(0, 80);
-
-    const price = c.priceEstimate?.mid || "0.99";
-    const centering = parseFloat(c.centering || c.cv_centering_score) || 9;
-    const corners = parseFloat(c.corners) || 9;
-    const edges = parseFloat(c.edges) || 9;
-    const grade = parseFloat(c.projected_grade) || 9;
-
-    return [
-      "Add", category, esc(title),
-      esc(`Ships in penny sleeve + toploader from Canada.`),
-      conditionId(grade), "FixedPrice", price, "1", "GTC", esc(location),
-      shipService, shipCost, "3", "ReturnsAccepted",
-      esc(c.name), c.year || "", esc(c.set || ""),
-      esc(c.parallel || c.rarity || ""),
-      c.gradeCompany ? "Yes" : "No",
-      centeringDesc(centering), cornerDesc(corners), edgeDesc(edges),
-    ];
-  });
-
-  return [header, ...rows].map((r) => r.join(",")).join("\n");
-}
-
-function esc(str) {
-  if (!str) return '""';
-  return `"${String(str).replace(/"/g, '""')}"`;
-}
-
-export default function EbayExport() {
-  const { catalog, shipFrom } = useData();
+export default function EbayExport({ selectedIds }) {
+  const { catalog, listings, shipFrom, flushSync, useServer } = useData();
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
   const [currency, setCurrency] = useState("CAD");
-  const [selected, setSelected] = useState(new Set());
-  const [generating, setGenerating] = useState(false);
-
-  const exportable = useMemo(
-    () => catalog.filter((c) => c.name && c.status !== "sold"),
-    [catalog]
-  );
-
-  const toggleAll = () => {
-    if (selected.size === exportable.length) {
-      setSelected(new Set());
-    } else {
-      setSelected(new Set(exportable.map((c) => c.id)));
-    }
+  const [location, setLocation] = useState(shipFrom || "");
+  const [service, setService] = useState("");
+  const [shipping, setShipping] = useState("");
+  const [reviews, setReviews] = useState(new Map());
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const [onlySelected, setOnlySelected] = useState(false);
+  const reserved = useMemo(() => new Set(listings.filter((listing) => listing.status !== "ended")
+    .map((row) => row.cardId || row.card_id)), [listings]);
+  const candidates = useMemo(() => catalog.filter((card) => (!selectedIds || selectedIds.has(card.id)) && !ebayCsvBlock(card, reserved)), [catalog, reserved, selectedIds]);
+  const filtered = useMemo(() => filterCatalog(candidates, { search: query }), [candidates, query]);
+  const selected = candidates.filter((row) => reviews.has(row.id));
+  const rows = onlySelected ? selected : filtered;
+  const start = Math.min(page, Math.max(0, Math.ceil(rows.length / 20) - 1)) * 20;
+  const edit = (card, value) => {
+    const next = new Map(reviews);
+    if (value === null) next.delete(card.id);
+    else next.set(card.id, { ...next.get(card.id), approved: false, ...value, fingerprint: exportFingerprint(card),
+      currency, service, shipping });
+    setReviews(next);
   };
-
-  const toggle = (id) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
-
-  const doExport = () => {
-    setGenerating(true);
+  const changeDefault = (set, value) => { set(value); setReviews(new Map()); setOnlySelected(false); };
+  const save = async () => {
+    setSaving(true);
     try {
-      const cards = exportable.filter((c) => selected.has(c.id));
-      if (cards.length === 0) return;
-
-      const csv = buildCsv(cards, currency, shipFrom);
-      const blob = new Blob([csv], { type: "text/csv" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `ebay_${currency.toLowerCase()}_${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } finally {
-      setGenerating(false);
-    }
+      if ((await flushSync()).pendingCount) throw new Error("Finish syncing changes before export.");
+      if (selected.length !== reviews.size) throw new Error("Inventory changed. Clear selection and review the rows again.");
+      const preview = genEbayCSV(selected, location, currency, reviews, reserved);
+      const result = await marketplacesAPI.export({
+        marketplace: "ebay",
+        review: { shipFrom: location, currency, reviews: selected.map(({ id }) => ({ id, ...reviews.get(id) })) },
+      });
+      if (result.content !== preview) throw new Error("Export changed. Reload the inventory and review the selected cards.");
+      download(preview, `ebay-${currency}-reviewed.csv`);
+    } catch (error) { toast.error(error.message); }
+    finally { setSaving(false); }
   };
-
-  return (
-    <div className="card-elevated fade mb-12">
-      <div className="flex justify-between items-center mb-8">
-        <div className="lbl" style={{ margin: 0 }}>eBay CSV Export</div>
-        <div className="flex gap-6">
-          <button
-            className={`chip ${currency === "CAD" ? "active" : ""}`}
-            onClick={() => setCurrency("CAD")}
-          >
-            eBay.ca (CAD)
-          </button>
-          <button
-            className={`chip ${currency === "USD" ? "active" : ""}`}
-            onClick={() => setCurrency("USD")}
-          >
-            eBay.com (USD)
-          </button>
-        </div>
-      </div>
-
-      <div className="text-xxs text-dim mb-8">
-        Includes 2026 mandatory condition descriptors (Centering, Corner Sharpness, Edge Chipping)
-      </div>
-
-      {exportable.length === 0 ? (
-        <div className="text-xs text-dim" style={{ padding: 16, textAlign: "center" }}>
-          No cards available for export
-        </div>
-      ) : (
-        <>
-          <div className="flex items-center gap-8 mb-8">
-            <button className="btn btn-ghost btn-sm" onClick={toggleAll}>
-              {selected.size === exportable.length ? "Deselect All" : "Select All"}
-            </button>
-            <span className="text-xs text-dim">{selected.size} of {exportable.length} selected</span>
-          </div>
-
-          <div style={{ maxHeight: 200, overflowY: "auto", marginBottom: 12 }}>
-            {exportable.map((c) => (
-              <label key={c.id} className="flex items-center gap-8" style={{
-                padding: "6px 8px", cursor: "pointer", fontSize: 12,
-                borderBottom: "1px solid var(--brd)",
-                background: selected.has(c.id) ? "var(--s1)" : "transparent",
-              }}>
-                <input
-                  type="checkbox"
-                  checked={selected.has(c.id)}
-                  onChange={() => toggle(c.id)}
-                  style={{ accentColor: "var(--acc-solid)" }}
-                />
-                <span className="flex-1 truncate">{c.name}</span>
-                <span className="text-xxs text-dim">{c.set}</span>
-                <span className="fw-700" style={{ color: "var(--acc-solid)", minWidth: 50, textAlign: "right" }}>
-                  {fmtShort(c.priceEstimate?.mid)}
-                </span>
-              </label>
-            ))}
-          </div>
-
-          <button
-            className="btn btn-primary btn-full"
-            disabled={selected.size === 0 || generating}
-            onClick={doExport}
-          >
-            {generating ? <Spinner size={14} /> : <IconCheck size={14} />}
-            {" "}Generate {currency} CSV ({selected.size} cards)
-          </button>
-        </>
-      )}
+  return <section className="card collection-form">
+    <h2>Review eBay CSV</h2>
+    <p>For raw sports singles with two photos and no draft, sale or listing. {candidates.length} eligible of {selectedIds?.size ?? catalog.length}. Review up to 100 copies. Enter actual prices in {currency}. Changing shipping or currency clears selections.</p>
+    <p>Each exported row requests a new fixed-price listing. Add publicly hosted photos, check the latest eBay template and confirm fees, policies and availability in Seller Hub before uploading. Downloading does not publish or reserve inventory.</p>
+    <div className="collection-fields">
+      <label>Currency<select className="inp" value={currency} onChange={(e) => changeDefault(setCurrency, e.target.value)}>
+        <option>CAD</option><option>USD</option></select></label>
+      <label>Ship from (city, province)<input className="inp" value={location} onChange={(e) => changeDefault(setLocation, e.target.value)} /></label>
+      <label>Shipping service code<input className="inp" value={service} onChange={(e) => changeDefault(setService, e.target.value)} /></label>
+      <label>Buyer shipping ({currency})<input type="number" min="0" step=".01" className="inp" value={shipping} onChange={(e) => changeDefault(setShipping, e.target.value)} /></label>
     </div>
-  );
+    <div className="collection-actions">
+      <button className="chip" onClick={() => { setOnlySelected(!onlySelected); setPage(0); }}>{onlySelected ? "Show all eligible" : `Selected (${reviews.size})`}</button>
+      {reviews.size > 0 && <button className="chip" onClick={() => { setReviews(new Map()); setOnlySelected(false); }}>Clear selection</button>}
+    </div>
+    {!onlySelected && <input type="search" className="inp" placeholder="Search eligible cards" aria-label="Search eligible cards"
+      value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />}
+    <div className="collection-scroll">
+      {rows.slice(start, start + 20).map((card) => {
+        const row = reviews.get(card.id);
+        const title = buildDraftContent(card).listingTitle;
+        return <div className="collection-row" key={card.id}>
+          <label className="collection-select"><input type="checkbox" checked={!!row} disabled={!row && reviews.size >= 100}
+            onChange={() => edit(card, row ? null : { price: "" })} />{title} · {ungradedCardCondition(card.condition).label}</label>
+          {row && <>
+            <label>Price ({currency})<input className="inp" type="number" min=".01" step=".01" value={row.price}
+              onChange={(e) => edit(card, { price: e.target.value })} /></label>
+            <label className="collection-select"><input type="checkbox" disabled={!(+row.price > 0)}
+              checked={row.approved && row.fingerprint === exportFingerprint(card)}
+              onChange={(e) => edit(card, { approved: e.target.checked })} />I checked this copy, condition and price</label>
+          </>}
+        </div>;
+      })}
+    </div>
+    {rows.length > 20 && <div className="collection-pager">
+      <button className="chip" disabled={!start} onClick={() => setPage(start / 20 - 1)}>Previous</button>
+      <span>{start + 1}–{Math.min(start + 20, rows.length)} of {rows.length}</span>
+      <button className="chip" disabled={start + 20 >= rows.length} onClick={() => setPage(start / 20 + 1)}>Next</button>
+    </div>}
+    <button className="btn btn-primary" disabled={saving || !useServer || !selected.length || selected.some((card) => !reviews.get(card.id).approved)} onClick={save}>
+      {saving ? "Checking inventory…" : useServer ? `Download reviewed rows (${selected.length})` : "Reconnect to export"}
+    </button>
+  </section>;
 }

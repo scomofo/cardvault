@@ -72,7 +72,10 @@ export function refreshListingAggregateState(listingId, { syncedAt = null } = {}
   }
 
   const primaryChannel = channels.find((channel) => channel.marketplace === listing.platform) || null;
-  const { status, publishStatus } = deriveAggregateState(channels);
+  if (listing.status === "sold" || get("SELECT 1 FROM sales WHERE listing_id=?", [listingId])) return listing;
+  const { status, publishStatus } = deriveAggregateState(channels.map((channel) =>
+    ["active", "revised"].includes(channel.status) && channel.external_listing_id === `${channel.marketplace}-${listingId.slice(0, 12)}`
+      ? { ...channel, status: "draft" } : channel));
 
   run(
     `UPDATE listings

@@ -1,32 +1,15 @@
 import { searchBrowse } from "../../integrations/ebay/ebayBrowse.js";
 import { dollarsToCents, normalizePricingPayload } from "./pricingMapper.js";
 
-/**
- * IMPORTANT CAVEAT
- * ----------------
- * This adapter sources pricing from eBay Browse item_summary/search, which
- * returns ACTIVE listings — asking prices, not realized sales. Active
- * listings skew high vs what cards actually sell for, because they include
- * unsold asks, delusional pricing, and listings that will never move.
- *
- * Downstream consumers that treat `price_snapshots` rows as sold comps
- * (e.g. pricing recommendations, repricing automation) will produce
- * optimistic/overpriced output when fed this source. The distinction is
- * encoded in the `source` field as `"ebay-browse-active"` so those callers
- * can filter or discount this data if/when they become source-aware.
- *
- * Today nothing filters by source, so the pricing recommender will happily
- * treat these numbers as comps. That's known technical debt, not a bug —
- * it's preferable to stop feeding the simulation into the recommender.
- */
-
+// Browse returns active asking prices. Keep these as references, separate
+// from realized sales, listing recommendations and portfolio valuations.
 function buildQuery(item) {
   const parts = [
     item?.year,
     item?.card_set || item?.set,
     item?.player_name || item?.name,
     item?.card_number ? `#${item.card_number}` : null,
-    item?.parallel || null,
+    item?.parallel || null, item?.serial_number || null, item?.grading_company || null, item?.grade || null,
   ]
     .map((part) => (part == null ? "" : String(part).trim()))
     .filter(Boolean);
@@ -71,38 +54,35 @@ export async function fetchEbayBrowsePrice(item, { search = searchBrowse, limit 
   }
   if (!results || !Array.isArray(results.items) || results.items.length === 0) return null;
 
-  const summary = summarizePrices(results.items);
+  const matches = results.items.filter((row) => row?.currency === "CAD" && Number.isFinite(Number(row.price)) && Number(row.price) > 0);
+  const summary = summarizePrices(matches);
   if (!summary) return null;
 
   return normalizePricingPayload({
     source: "ebay-browse-active",
     catalogCardId: item?.catalog_card_id || null,
     observedAt: new Date().toISOString(),
-    conditionBucket: "raw",
+    conditionBucket: "active",
     marketPriceCents: dollarsToCents(summary.median),
     averagePriceCents: dollarsToCents(summary.average),
     lowPriceCents: dollarsToCents(summary.low),
     highPriceCents: dollarsToCents(summary.high),
-    lastCompPriceCents: dollarsToCents(summary.median),
+    lastCompPriceCents: 0,
     sampleSize: summary.prices.length,
-    comps: results.items
-      .filter((entry) => Number(entry?.price) > 0)
+    comps: matches
       .map((entry) => ({
         compDate: null,
         compPriceCents: dollarsToCents(entry.price),
         title: entry.title || null,
         url: entry.url || null,
         grade: null,
-        conditionBucket: "raw-active",
+        conditionBucket: "active",
       })),
-    // The Browse call is scoped to EBAY_CA, so results should already be
-    // CAD; recorded here rather than trusted blindly, since price_snapshots
-    // has no currency column of its own to convert against.
     rawPayload: {
       query,
       total: results.total,
-      itemCount: results.items.length,
-      currencies: [...new Set(results.items.map((entry) => entry.currency).filter(Boolean))],
+      itemCount: matches.length,
+      currency: "CAD",
     },
   });
 }

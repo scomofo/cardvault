@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ungradedCardCondition } from "../../../lib/listingContent.js";
+import { gradedCard, inspectedCondition, ungradedCardCondition } from "../../../lib/listingContent.js";
 
 export function digest(value) {
   const stable = (input) => Array.isArray(input) ? input.map(stable)
@@ -80,7 +80,7 @@ function definitionContent(listing, item) {
 
 export function buildDefinition(listing, item, config, policies, pictureUrls) {
   const content = definitionContent(listing, item), draft = content.listing, card = content.item;
-  const condition = ungradedCardCondition(card.condition);
+  const condition = !gradedCard(item) && inspectedCondition(item);
   if (draft.platform !== "ebay" || draft.format !== "fixed" || Number(draft.quantity) !== 1 || card.type !== "sports" || !condition) fail("Checked publication supports inspected raw sports-card singles, eBay fixed price, quantity one only.");
   const title = draft.title, description = draft.description;
   if (typeof title !== "string" || !title.trim() || title.length > 80 || typeof description !== "string" || !description.trim() || description.length > 30000) fail("Review the draft title (up to 80 characters) and description (up to 30,000 characters).");

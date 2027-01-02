@@ -10,6 +10,7 @@ import {
   toCamelArray,
   toSnake,
 } from "../mappers/recordMappers.js";
+import { prepareInventoryDraft } from "../services/listings/prepareInventoryDraft.js";
 import { syncItemState } from "../services/listingStateSync.js";
 import { validateListingPayload } from "../validation/writeValidators.js";
 import { uid } from "./shared.js";
@@ -36,6 +37,11 @@ function protectEbayListing(existing, updates) {
 }
 
 export function registerListingRoutes(app) {
+  app.post("/api/listings/prepare", requireProtectedConfigWrite, requireJsonBody, (req, res) => {
+    try { res.json(prepareInventoryDraft(req.body)); }
+    catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+  });
+
   app.get("/api/listings/:id/ebay-readiness", (req, res) => {
     try {
       const listing = get("SELECT * FROM listings WHERE id = ?", [req.params.id]);

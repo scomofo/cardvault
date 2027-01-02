@@ -1,4 +1,8 @@
-import { all, run } from "../../database.js";
+import { csvCell, genEbayCSV } from "../../../lib/ebayCsv.js";
+import { toCamel } from "../../mappers/recordMappers.js";
+import { ITEM_FIELD_MAP } from "../../mappers/fieldMaps.js";
+import { hasImageFile } from "../imageStore.js";
+import { all, get, run } from "../../database.js";
 import { uid } from "../../routes/shared.js";
 import { getMarketplaceAdapter } from "../../integrations/marketplaces/marketplaceRegistry.js";
 import { refreshListingAggregateState } from "../marketplaces/listingAggregateState.js";
@@ -26,7 +30,7 @@ function toCsv(rows) {
   const headers = Object.keys(rows[0]);
   const esc = (value) => {
     const normalized = String(value ?? "").replace(/\r\n|\r|\n/g, " ");
-    return `"${normalized.replace(/"/g, '""')}"`;
+    return csvCell(normalized);
   };
   return [
     headers.join(","),
@@ -123,15 +127,44 @@ function markHandoffExported({ channels, exportId, marketplace, filePath }) {
   return exportedListingIds;
 }
 
+// eBay Add rows are new publish requests. Re-read each reviewed copy at
+// download time so a stale browser cannot export a reservation or a sale.
+function reviewedEbayExport({ reviews, currency, shipFrom } = {}) {
+  if (!Array.isArray(reviews) || !reviews.length || reviews.length > 100) {
+    throw new Error("Select and review 1–100 eligible copies in the eBay CSV form.");
+  }
+  const approved = new Map();
+  const cards = reviews.map((review) => {
+    if (typeof review?.id !== "string") throw new Error("Missing card ID.");
+    const item = get(`SELECT * FROM user_items AS i WHERE i.id=?
+      AND NOT EXISTS (SELECT 1 FROM listings WHERE card_id=i.id AND status!='ended')
+      AND NOT EXISTS (SELECT 1 FROM grouped_draft_items WHERE item_id=i.id)
+      AND NOT EXISTS (SELECT 1 FROM orders WHERE item_id=i.id AND payment_status NOT IN ('cancelled','refunded'))
+      AND NOT EXISTS (SELECT 1 FROM ebay_order_lines e JOIN orders o ON o.id=e.order_id
+        WHERE e.item_id=i.id AND o.payment_status NOT IN ('cancelled','refunded'))`, [review.id]);
+    if (!item || !hasImageFile(item.front_img_id) || !hasImageFile(item.back_img_id)) {
+      throw new Error("Check availability and sync both photos for each selected card before exporting.");
+    }
+    approved.set(item.id, review);
+    return toCamel(item, ITEM_FIELD_MAP);
+  });
+  return genEbayCSV(cards, shipFrom, currency, approved);
+}
+
 /**
  * Export listings as CSV for a specific marketplace.
- * @param {{ marketplace: string, listingIds?: string[], exportType?: string }} options
+ * @param {{ marketplace: string, listingIds?: string[], exportType?: string, review?: object }} options
  * @returns {{ exportId: string, csvContent: string, listingCount: number }}
  */
-export function exportListingsForMarketplace({ marketplace, listingIds = [], exportType = "csv" }) {
+export function exportListingsForMarketplace({ marketplace, listingIds = [], exportType = "csv", review }) {
   const normalizedMarketplace = normalizeMarketplace(marketplace);
   if (!SUPPORTED_EXPORT_TYPES.has(exportType)) {
     throw new Error(`Unsupported export type: ${exportType}`);
+  }
+
+  if (normalizedMarketplace === "ebay") {
+    const content = reviewedEbayExport(review);
+    return { marketplace: "ebay", exportType, content, itemCount: review.reviews.length };
   }
 
   const adapter = getMarketplaceAdapter(normalizedMarketplace);

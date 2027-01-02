@@ -1,18 +1,27 @@
-import { condOf, escapeHtml } from "./utils";
-import { generateConditionReport, toEbayDescriptors } from "./grading";
+import { escapeHtml } from "./utils.js";
+import { cardEstimate, knownCost, catalogStatus, valueSource } from "./valuation.js";
+import { conditionLabel, normalizeDraftCondition } from "./batchDraft.js";
+import { csvCell } from "./ebayCsv.js";
+export { genEbayCSV } from "./ebayCsv.js";
+
+function condition(card) {
+  if (card.grade) return [card.gradingCompany, card.grade, card.certNumber].filter(Boolean).join(" ");
+  return card.conditionKnown === 0 || card.conditionKnown === false ? "Not inspected" : conditionLabel(normalizeDraftCondition(card.condition));
+}
 
 export function genInsurancePDF(cards, owner = "") {
-  const active = cards.filter((c) => c.name && c.status !== "sold");
-  const total = active.reduce((s, c) => s + (parseFloat(c.priceEstimate?.mid) || 0), 0);
+  const active = cards.filter((c) => catalogStatus(c) !== "sold");
+  const priced = active.filter((card) => cardEstimate(card) !== null);
+  const total = priced.reduce((s, c) => s + cardEstimate(c), 0);
   const date = new Date().toLocaleDateString("en-CA");
 
   const rows = active
     .map(
       (c, i) =>
-        `<tr><td>${i + 1}</td><td><b>${escapeHtml(c.name)}</b><br><small>${[c.set, c.year, c.number && "#" + c.number]
+        `<tr><td>${i + 1}</td><td><b>${escapeHtml(c.name)}</b><br><small>${[c.set, c.year, c.number && "#" + c.number, c.parallel, c.serialNumber]
           .filter(Boolean)
           .map(escapeHtml)
-          .join(" \u00b7 ")}</small></td><td>${escapeHtml(condOf(c.condition).l)}</td><td style="text-align:right">$${(parseFloat(c.priceEstimate?.mid) || 0).toFixed(2)}</td></tr>`
+          .join(" \u00b7 ")}</small></td><td>${escapeHtml(condition(c))}</td><td style="text-align:right">${cardEstimate(c) == null ? "—" : "$" + cardEstimate(c).toFixed(2)}<br><small>${escapeHtml([valueSource(c), c.priceEstimate?.date, c.priceEstimate?.url].filter(Boolean).join(" · "))}</small></td></tr>`
     )
     .join("");
 
@@ -31,87 +40,25 @@ td{padding:6px;border-bottom:1px solid #eee}td small{color:#888}
 <div class="meta"><span><b>Owner:</b> ${escapeHtml(owner) || "[Name]"}</span><span><b>Date:</b> ${date}</span><span><b>Items:</b> ${active.length}</span><span><b>Currency:</b> CAD</span></div>
 <table><thead><tr><th>#</th><th>Card</th><th>Condition</th><th style="text-align:right">Value (CAD)</th></tr></thead><tbody>${rows}</tbody></table>
 <div class="total">Total: $${total.toFixed(2)} CAD</div>
-<div class="foot"><p>Values from eBay sold listings &amp; TCGplayer as of ${date}. All CAD.</p>
+<div class="foot"><p>Based on stored estimates for ${priced.length} of ${active.length} owned cards. Unpriced items are excluded. Dates refer to the evidence where recorded. Amounts in CAD.</p>
 <p style="margin-top:6px;font-size:8px;color:#aaa">For insurance documentation. Not a professional appraisal.</p></div></body></html>`;
 }
 
 export function genCSV(catalog) {
-  const header = "Name,Set,Year,#,Condition,Value,Cost,Status,Binder";
-  const rows = catalog.map(
-    (c) =>
-      `"${(c.name || "").replace(/"/g, '""')}","${(c.set || "").replace(/"/g, '""')}","${c.year || ""}","${c.number || ""}","${condOf(c.condition).l}","${c.priceEstimate?.mid || ""}","${c.costBasis || ""}","${c.status || ""}","${(c.binder || "").replace(/"/g, '""')}"`
-  );
-  return header + "\n" + rows.join("\n");
-}
-
-// eBay File Exchange bulk upload format (from Card Docs)
-export function genEbayCSV(catalog, shipFrom = "", currency = "CAD") {
-  const site = currency === "CAD" ? "Country=CA|Currency=CAD" : "Country=US|Currency=USD";
-  const category = currency === "CAD" ? "213" : "212";
-  const header = `Action(SiteID=US|${site}),Category,Title,Description,ConditionID,Format,StartPrice,Quantity,Duration,Location,ShippingService-1:Option,ShippingService-1:Cost,DispatchTimeMax,ReturnsAcceptedOption,C:Player,C:Season,C:Set,C:Parallel/Variety,C:Graded,C:Centering,C:Corner_Sharpness,C:Edge_Chipping`;
-
-  const rows = catalog
-    .filter((c) => c.name && c.status !== "sold")
-    .map((c) => {
-      const co = condOf(c.condition);
-      // Build optimized 80-char title: Year Set Player #Number [Condition]
-      const title = [c.year, c.set, c.name, c.number && "#" + c.number, c.parallel, `[${co.s}]`]
-        .filter(Boolean).join(" ").slice(0, 80);
-
-      // Generate condition description from AI grade data or fallback
-      const description = c.gradeScores
-        ? generateConditionReport(c.gradeScores)
-        : `Condition: ${co.l}. Ships securely in penny sleeve and toploader from Canada.`;
-
-      const price = c.priceEstimate?.mid || "0.99";
-      const player = c.type === "sports" ? c.name.split(" ").slice(-2).join(" ") : c.name;
-      const isGraded = c.gradeCompany ? "Yes" : "No";
-      const parallel = c.parallel || c.rarity || "";
-
-      // eBay 2026 condition descriptors
-      const descriptors = toEbayDescriptors({
-        centering: c.centering || c.cv_centering_score || 9,
-        corners: c.corners || 9,
-        edges: c.edges || 9,
-      });
-
-      const shipService = currency === "CAD" ? "CA_StandardInternationalFlat" : "USPSFirstClass";
-      const shipCost = currency === "CAD" ? "4.99" : "3.99";
-
-      return [
-        "Add",          // Action
-        category,       // Category
-        `"${title.replace(/"/g, '""')}"`,
-        `"${description.replace(/"/g, '""')}"`,
-        "3000",         // ConditionID (Used - standard for cards)
-        "FixedPrice",   // Format
-        price,          // StartPrice
-        "1",            // Quantity
-        "GTC",          // Duration (Good Til Cancelled)
-        `"${(shipFrom || "Alberta, Canada").replace(/"/g, '""')}"`,
-        shipService,    // ShippingService
-        shipCost,       // ShippingCost
-        "3",            // DispatchTimeMax (business days)
-        "ReturnsAccepted",
-        `"${player.replace(/"/g, '""')}"`,   // C:Player
-        `"${c.year || ""}"`,                   // C:Season
-        `"${(c.set || "").replace(/"/g, '""')}"`,  // C:Set
-        `"${parallel.replace(/"/g, '""')}"`,   // C:Parallel/Variety
-        isGraded,                               // C:Graded
-        descriptors.centering,                  // C:Centering (2026)
-        descriptors.cornerSharpness,            // C:Corner_Sharpness (2026)
-        descriptors.edgeChipping,               // C:Edge_Chipping (2026)
-      ].join(",");
-    });
-
-  return header + "\n" + rows.join("\n");
+  const header = "Name,Set,Year,Card #,Condition,Value,Cost,Status,Binder,Storage location,Parallel,Serial number,Grading company,Grade,Cert number,Source,Date,Link,Acquisition date,Acquisition source,Type,Player name,Manufacturer,Sport,Rarity";
+  const rows = catalog.map((c) => [c.name, c.set, c.year, c.number, condition(c), cardEstimate(c),
+    knownCost(c), catalogStatus(c), c.binder, c.storageLocation, c.parallel, c.serialNumber,
+    c.gradingCompany, c.grade, c.certNumber, valueSource(c), c.priceEstimate?.date, c.priceEstimate?.url,
+    c.acquisitionDate, c.acquisitionSource, c.type, c.playerName, c.manufacturer, c.sport, c.rarity].map(csvCell).join(","));
+  return [header, ...rows].join("\r\n");
 }
 
 export function genSalesCSV(sales) {
   const header = "Date,Card,Platform,Sale CAD,Cost CAD,Net CAD";
-  const rows = sales.map(
-    (s) =>
-      `"${new Date(s.date).toLocaleDateString("en-CA")}","${(s.cardName || "").replace(/"/g, '""')}","${s.platform}",${s.salePrice},${s.costBasis},${s.netProfit.toFixed(2)}`
-  );
+  const rows = sales.map((s) => [
+    csvCell(new Date(s.date).toLocaleDateString("en-CA")), csvCell(s.cardName), csvCell(s.platform),
+    ...[s.salePrice, s.costBasis, s.netProfit].map((value) => value == null || value === "" || !Number.isFinite(Number(value))
+      ? "" : Number(value).toFixed(2)),
+  ].join(","));
   return header + "\n" + rows.join("\n");
 }

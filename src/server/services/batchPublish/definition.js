@@ -1,3 +1,4 @@
+import { gradedCard, inspectedCondition } from "../../../lib/listingContent.js";
 import { createHash } from "node:crypto";
 
 export function digest(value) {
@@ -48,6 +49,7 @@ export function choosePolicies(config, all) {
 }
 const esc = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 export function buildDefinition(listing, item, config, policies, pictureUrls) {
+  if (gradedCard(item) || !inspectedCondition(item)) fail("Choose an inspected raw card. Graded cards require a different listing.");
   if (listing.platform !== "ebay" || listing.format !== "fixed" || Number(listing.quantity ?? 1) !== 1 || item.type !== "sports" || !RAW[item.condition]) fail("Batch publication supports inspected raw sports-card singles, eBay fixed price, quantity one only.");
   const title = listing.listing_title || "", description = listing.listing_description || "";
   if (!title.trim() || title.length > 80 || !description.trim() || description.length > 10000) fail("Review the draft title (up to 80 characters) and description.");

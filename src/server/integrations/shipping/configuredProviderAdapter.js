@@ -78,7 +78,7 @@ function normalizeProviderRate(connection, metadata, rate, purchasedLabel, conte
   const purchased = purchase?.labelStatus === "purchased";
   return {
     carrier: firstDefined(rate.carrier, metadata.carrier, connection.provider),
-    service, serviceCode, cost: purchase?.cost ?? cost, tracking: rate.tracking !== false,
+    service, serviceCode, cost: purchased ? purchase.cost : cost, tracking: rate.tracking !== false,
     trackingNumber: purchased ? purchase.trackingNumber : null,
     labelUrl: purchased ? purchase.labelUrl
       .replaceAll("{provider}", String(connection.provider).toLowerCase().replace(/\s+/g, "-"))

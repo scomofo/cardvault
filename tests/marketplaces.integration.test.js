@@ -291,7 +291,7 @@ test("crossposting does not overwrite the primary marketplace external id", asyn
   assert.notEqual(channelsPayload.listing.external_listing_id, shopifyChannel.external_listing_id);
 });
 
-test("ending one marketplace channel does not mark a still-crossposted listing as ended", async (t) => {
+test("ending eBay leaves an export-only Shopify draft without claiming it went live", async (t) => {
   const { baseUrl } = await startTestServer(t, {
     dirPrefix: "cardvault-marketplaces-end-",
     portBase: 4400,
@@ -356,8 +356,8 @@ test("ending one marketplace channel does not mark a still-crossposted listing a
   const listing = listingsPayload.find((entry) => entry.id === "channel-end-listing");
 
   assert.ok(listing);
-  assert.equal(listing.status, "active");
-  assert.equal(listing.publishStatus, "active");
+  assert.equal(listing.status, "draft");
+  assert.equal(listing.publishStatus, "draft");
 
   const channelsResponse = await fetch(`${baseUrl}/api/marketplaces/listings/channel-end-listing/channels`);
   assert.equal(channelsResponse.status, 200);
@@ -366,10 +366,10 @@ test("ending one marketplace channel does not mark a still-crossposted listing a
   const shopifyChannel = channelsPayload.channels.find((channel) => channel.marketplace === "shopify");
 
   assert.equal(ebayChannel.status, "ended");
-  assert.equal(shopifyChannel.status, "active");
+  assert.equal(shopifyChannel.status, "draft");
 });
 
-test("marketplace sold sync updates the underlying item sale state and creates an order", async (t) => {
+test("disconnected eBay cannot infer a paid order from a local sold price", async (t) => {
   const { baseUrl, dbPath } = await startTestServer(t, {
     dirPrefix: "cardvault-marketplaces-sold-",
     portBase: 4700,
@@ -415,8 +415,7 @@ test("marketplace sold sync updates the underlying item sale state and creates a
   });
   assert.equal(publishResponse.status, 200);
 
-  // Seed the disconnected adapter's simulated remote-sale signal. Generic
-  // client sync cannot overwrite provider-owned sale fields on a channel.
+  // A historical local sale price is not payment evidence from eBay.
   const db = new Database(dbPath);
   db.prepare("UPDATE listings SET sold_price = ? WHERE id = ?").run(159.99, "sync-sold-listing");
   db.close();
@@ -429,8 +428,9 @@ test("marketplace sold sync updates the underlying item sale state and creates a
   assert.equal(syncResponse.status, 200);
   const syncPayload = await syncResponse.json();
   assert.equal(syncPayload.length, 1);
-  assert.ok(syncPayload[0].sale);
-  assert.ok(syncPayload[0].order);
+  assert.equal(syncPayload[0].sale, null);
+  assert.equal(syncPayload[0].order, null);
+  assert.equal(syncPayload[0].synced.noMatchingOrder, true);
 
   const itemsResponse = await fetch(`${baseUrl}/api/items`);
   assert.equal(itemsResponse.status, 200);
@@ -438,27 +438,22 @@ test("marketplace sold sync updates the underlying item sale state and creates a
   const item = itemsPayload.find((entry) => entry.id === "sync-sold-item");
 
   assert.ok(item);
-  assert.equal(item.status, "sold");
-  assert.equal(item.saleStatus, "sold");
-  assert.equal(item.listingStatus, "ended");
-  assert.equal(item.profitRealized, 119.99);
+  assert.equal(item.status, "inventory");
+  assert.equal(item.saleStatus, "available");
+  assert.equal(item.listingStatus, "draft");
+  assert.equal(item.profitRealized, 0);
 
   const salesResponse = await fetch(`${baseUrl}/api/sales`);
   assert.equal(salesResponse.status, 200);
   const salesPayload = await salesResponse.json();
   const sale = salesPayload.find((entry) => entry.listingId === "sync-sold-listing");
 
-  assert.ok(sale);
-  assert.equal(sale.costBasis, 40);
-  assert.equal(sale.netProfit, 119.99);
+  assert.equal(sale, undefined);
 
   const ordersResponse = await fetch(`${baseUrl}/api/orders`);
   assert.equal(ordersResponse.status, 200);
   const ordersPayload = await ordersResponse.json();
   const order = ordersPayload.find((entry) => entry.listingId === "sync-sold-listing");
 
-  assert.ok(order);
-  assert.equal(order.saleId, sale.id);
-  assert.equal(order.fulfillmentStatus, "pending");
-  assert.equal(order.paymentStatus, "paid");
+  assert.equal(order, undefined);
 });

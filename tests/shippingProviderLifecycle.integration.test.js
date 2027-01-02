@@ -214,6 +214,7 @@ test("shipping automation applies Canada Post native payload defaults for live p
     originPostalCode: "T2P 1J9",
     shipFrom: {
       name: "CardVault",
+      phone: "4035550123",
       addressLine1: "1 Arena Way",
       city: "Calgary",
       province: "AB",
@@ -233,6 +234,7 @@ test("shipping automation applies Canada Post native payload defaults for live p
 
   const response = await postJson(baseUrl, `/api/automation/shipping/${orderId}`, {
     destinationCountry: "CA",
+    destination: { name: "Test Recipient", addressLine1: "80 Wellington St", city: "Ottawa", province: "ON" },
     destinationPostalCode: "K1A 0B1",
     weightOz: 6,
   });
@@ -263,6 +265,8 @@ test("shipping automation submits native Canada Post Create Shipment XML directl
     assert.equal(req.headers.authorization, "Basic secret-provider-key");
     assert.match(body, /<shipment xmlns="http:\/\/www\.canadapost\.ca\/ws\/shipment-v8">/);
     assert.match(body, /<postal-code>K1A0B1<\/postal-code>/);
+    assert.match(body, /<name>Test Recipient<\/name>/);
+    assert.match(body, /<address-line-1>80 Wellington St<\/address-line-1>/);
 
     res.writeHead(200, { "Content-Type": "application/vnd.cpc.shipment-v8+xml" });
     res.end(`<?xml version="1.0" encoding="UTF-8"?>
@@ -286,6 +290,7 @@ test("shipping automation submits native Canada Post Create Shipment XML directl
     originPostalCode: "T2P 1J9",
     shipFrom: {
       name: "CardVault",
+      phone: "4035550123",
       addressLine1: "1 Arena Way",
       city: "Calgary",
       province: "AB",
@@ -305,6 +310,7 @@ test("shipping automation submits native Canada Post Create Shipment XML directl
 
   const response = await postJson(baseUrl, `/api/automation/shipping/${orderId}`, {
     destinationCountry: "CA",
+    destination: { name: "Test Recipient", addressLine1: "80 Wellington St", city: "Ottawa", province: "ON" },
     destinationPostalCode: "K1A 0B1",
     weightOz: 6,
   });
@@ -368,6 +374,7 @@ test("shipping automation transmits Canada Post manifest and retrieves artifacts
     originPostalCode: "T2P 1J9",
     shipFrom: {
       name: "CardVault",
+      phone: "4035550123",
       addressLine1: "1 Arena Way",
       city: "Calgary",
       province: "AB",
@@ -447,6 +454,7 @@ test("Canada Post validation run reports shipment and manifest readiness without
     originPostalCode: "T2P 1J9",
     shipFrom: {
       name: "CardVault",
+      phone: "4035550123",
       addressLine1: "1 Arena Way",
       city: "Calgary",
       province: "AB",

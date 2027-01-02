@@ -6,7 +6,7 @@ export function diffById(previous = [], next = []) {
   const removed = previous.filter((item) => !nextMap.has(item.id));
   const changed = next.filter((item) => {
     const existing = previousMap.get(item.id);
-    if (!existing) return false;
+    if (!existing || existing === item) return false;
 
     if (
       item.updatedAt &&

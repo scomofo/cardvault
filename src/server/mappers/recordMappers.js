@@ -10,7 +10,9 @@ export function toCamel(row, map) {
   const output = {};
   for (const [key, value] of Object.entries(row)) {
     const camelKey = map[key] || key;
-    if (
+    if (["costBasisKnown", "conditionKnown"].includes(camelKey) && value != null) {
+      output[camelKey] = Boolean(value);
+    } else if (
       ["listedOn", "priceEstimate", "priceHistory", "itemSpecifics", "shippingProfile", "metadata", "attributes"].includes(camelKey) &&
       typeof value === "string"
     ) {
@@ -35,6 +37,15 @@ export function toSnake(body) {
   if (!body) return body;
 
   const output = { ...body };
+  for (const [field, column] of Object.entries({
+    gradingCompany: "grading_company", serialNumber: "serial_number",
+    costBasisKnown: "cost_basis_known", conditionKnown: "condition_known",
+  })) {
+    if (field in output) {
+      output[column] = output[field];
+      delete output[field];
+    }
+  }
   if ("cardSet" in output) {
     output.card_set = output.cardSet;
     delete output.cardSet;

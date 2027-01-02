@@ -10,7 +10,7 @@ export const SETUP_STEPS = [
   {
     key: "ebay",
     title: "Connect eBay",
-    description: "Publish listings live straight from the scan flow",
+    description: "Review an eBay Canada draft, check it and approve publication",
   },
   {
     key: "shipping",

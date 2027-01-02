@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { loadImage, saveData, saveString } from "./storage";
+import { loadImage, saveString } from "./storage";
+import { createCollectionCache, readCachedCollection } from "./collectionCache";
 import { scheduleAuctionNotification, clearAllTimers } from "./notifications";
 import {
   checkBackend, itemsAPI, imagesAPI, salesAPI, ordersAPI, listingsAPI, tradesAPI,
@@ -17,11 +18,11 @@ const apis = {
   purchases: purchasesAPI,
   catalog: {
     ...itemsAPI,
-    async prepareCreate(item) {
+    async prepareCreate(item, before) {
       // Offline scans have already committed photos to IndexedDB. Send those
       // before the card and any linked draft, using the original image IDs.
       for (const id of [item.frontImgId, item.backImgId]) {
-        if (!id) continue;
+        if (!id || before?.frontImgId === id || before?.backImgId === id) continue;
         const image = await loadImage(id);
         if (!image) throw new Error("Missing local scan photo");
         await imagesAPI.upload(id, image, { onlyIfMissing: true });
@@ -56,10 +57,12 @@ export function useData() {
 export function DataProvider({ children }) {
   const [useServer, setUseServer] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [inventoryProgress, setInventoryProgress] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState(null);
   const useServerRef = useRef(false);
   const cacheFailures = useRef(new Set());
+  const initialized = useRef(false);
   const generation = useRef(0);
   const connecting = useRef(null);
 
@@ -81,25 +84,29 @@ export function DataProvider({ children }) {
     const state = engine.status();
     return {
       ...state, useServer: useServerRef.current,
-      storageError: state.storageError || cacheFailures.current.size > 0,
+      cacheError: cacheFailures.current.size > 0,
     };
   }, [engine]);
+
+  const [cache] = useState(() => createCollectionCache((key, saved) => {
+    if (saved) cacheFailures.current.delete(key);
+    else cacheFailures.current.add(key);
+    setSyncStatus(status());
+  }));
 
   const showRows = useCallback((key, rows) => {
     const patch = asState(key, rows);
     try {
       if (key === "settings") {
         for (const [id, value] of Object.entries(patch)) saveString(profileKeys[id], value);
-      } else if (!saveData(key, rows)) {
-        throw new Error("Storage unavailable");
-      }
+      } else cache.enqueue(key, rows);
       cacheFailures.current.delete(key);
     } catch {
       cacheFailures.current.add(key);
     }
     setData((previous) => ({ ...previous, ...patch }));
     setSyncStatus(status());
-  }, [status]);
+  }, [cache, status]);
 
   // Use the engine's synchronous working copy, not a React state updater, so
   // StrictMode cannot duplicate side effects and a same-tick flush sees edits.
@@ -136,25 +143,34 @@ export function DataProvider({ children }) {
 
   const flushSync = useCallback(async () => {
     await engine.flushSync();
+    await cache.flush();
     return status();
-  }, [engine, status]);
+  }, [engine, cache, status]);
 
   const retrySync = useCallback(() => {
     if (connecting.current) return connecting.current;
     const token = generation.current;
     const cancelled = () => token !== generation.current;
     async function init() {
+      let hydrated = false;
       try {
         await engine.flushSync();
         if (cancelled()) return status();
         useServerRef.current = false;
         const result = await loadInitialData({
           checkBackend,
-          apis: { ...apis, items: itemsAPI, settings: settingsAPI },
+          apis: {
+            ...apis,
+            items: { list: () => itemsAPI.list(undefined, (progress) => {
+              if (!cancelled() && !initialized.current) setInventoryProgress(progress);
+            }) },
+            settings: settingsAPI,
+          },
           migrate,
           getPending: engine.pending,
           cancelled,
           hydrate(snapshot, settings) {
+            hydrated = true;
             hydrateCollections(snapshot);
             showRows("settings", engine.hydrate("settings", profileRows(settings)));
           },
@@ -172,7 +188,22 @@ export function DataProvider({ children }) {
           useServerRef.current = false;
         }
       } finally {
+        if (!hydrated && !cancelled() && !initialized.current) {
+          // This is a local baseline, never evidence that a pending write
+          // reached the server. Read large snapshots only on failed startup.
+          await Promise.all(collectionKeys.map(async (key) => {
+            try {
+              const rows = await readCachedCollection(key);
+              if (!rows || cancelled()) return;
+              const visible = engine.restoreCache(key, rows);
+              setData((previous) => ({ ...previous, [key]: visible }));
+            } catch { cacheFailures.current.add(key); }
+          }));
+          if (!cancelled()) setSyncStatus(status());
+        }
         if (!cancelled()) {
+          initialized.current = true;
+          setInventoryProgress(null);
           setLoading(false);
           connecting.current = null;
         }
@@ -213,10 +244,10 @@ export function DataProvider({ children }) {
 
   const value = useMemo(() => ({
     ...withPendingSales(data, engine.pendingRows("manualSales")), ...setters, ...(syncStatus ?? engine.status()),
-    storageError: engine.status().storageError || cacheFailures.current.size > 0,
-    useServer, loading, syncing, flushSync, hydrateCollections, retrySync, resolveSyncConflict, queueManualSale,
+    storageError: engine.status().storageError, cacheError: cacheFailures.current.size > 0,
+    useServer, loading, inventoryProgress, syncing, flushSync, hydrateCollections, retrySync, resolveSyncConflict, queueManualSale,
   }), [
-    data, setters, syncStatus, engine, useServer, loading, syncing, flushSync,
+    data, setters, syncStatus, engine, useServer, loading, inventoryProgress, syncing, flushSync,
     hydrateCollections, retrySync, resolveSyncConflict, queueManualSale,
   ]);
 

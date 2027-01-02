@@ -3,7 +3,9 @@ import { ToastProvider } from "./components/Toast";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { DataProvider, useData } from "./lib/DataContext";
 import { IconCamera, IconCards, IconDollar, IconTools, IconSettings, IconBarChart, Spinner } from "./components/Icons";
+import { catalogStatus } from "./lib/valuation";
 import GlobalSearch from "./components/GlobalSearch";
+import OrderFeedSync from "./components/OrderFeedSync";
 import SyncStatus from "./components/SyncStatus";
 import LandingView from "./components/LandingView.jsx";
 import { fetchMe, logout, clearToken } from "./lib/authApi.js";
@@ -45,7 +47,7 @@ const TOOL_TABS = [
 ];
 
 const MORE_ITEMS = [
-  { label: "Sell a batch", desc: "Resume photos, reviews and listing drafts", target: { view: "sell" } },
+  { label: "Manage a batch", desc: "Resume photos, collection work and listing drafts", target: { view: "sell" } },
   { label: "Dealer tools", desc: "Exports and handoff tools", target: { view: "dealer" } },
   { label: "Sets", desc: "Set completion tracking", target: { view: "tools", toolsTab: "sets" } },
   { label: "Grading", desc: "PSA/BGS/SGC submission tracker", target: { view: "tools", toolsTab: "grade" } },
@@ -130,7 +132,12 @@ function AppContent({ authState, onSignedOut }) {
   // Record-level navigation target ({ type, id }); consumed by the view it
   // lands on (same pattern as pendingScanImage).
   const [pendingFocus, setPendingFocus] = useState(null);
-  const { catalog, userName, loading } = useData();
+  const { catalog, userName, loading, inventoryProgress } = useData();
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    document.title = (NAV.find(item => item.v === view)?.l || view.charAt(0).toUpperCase() + view.slice(1)) + " · CardVault";
+  }, [view]);
 
   const handleNavigate = (target) => {
     if (target?.view === "tools" && target?.toolsTab === "batch") target = { ...target, view: "sell" };
@@ -185,7 +192,7 @@ function AppContent({ authState, onSignedOut }) {
     return off;
   }, []);
 
-  const activeCount = useMemo(() => catalog.filter((c) => c.status !== "sold").length, [catalog]);
+  const activeCount = useMemo(() => catalog.filter((c) => catalogStatus(c) !== "sold").length, [catalog]);
 
   useEffect(() => {
     window.cardvault?.setBadgeCount?.(activeCount);
@@ -201,10 +208,17 @@ function AppContent({ authState, onSignedOut }) {
     return off;
   }, []);
 
-  if (loading) return <div className="flex justify-center mt-40"><Spinner size={32} /></div>;
+  if (loading) return <main className="inventory-loader" role="status">
+    <Spinner size={28} />
+    <strong>Opening your collection</strong>
+    {inventoryProgress && <>
+      <progress aria-label="Cards loaded" value={inventoryProgress.count} max={inventoryProgress.total} />
+      <span>{inventoryProgress.count.toLocaleString()} of {inventoryProgress.total.toLocaleString()} cards</span>
+    </>}
+  </main>;
 
   return (
-    <div className="app-shell">
+    <div className={"app-shell view-" + view}>
       {!online && (
         <div className="offline-banner fade">
           Offline &mdash; local features work, AI needs internet
@@ -226,13 +240,14 @@ function AppContent({ authState, onSignedOut }) {
             </button>
           )}
           <button className="btn btn-outline btn-sm" onClick={() => handleNavigate("cards")}>
-            {activeCount} cards
+            {activeCount.toLocaleString()} {activeCount === 1 ? "card" : "cards"}
           </button>
         </div>
       </header>
 
-      <main>
+      <main id="workspace" role="tabpanel" aria-label={view}>
         <SyncStatus />
+        <OrderFeedSync />
         {/* Keyed by view so a crash is contained to the tab it happened on —
             switching tabs remounts a fresh boundary instead of carrying the
             error state into an unrelated view, and the header/nav above stay
@@ -278,13 +293,22 @@ function AppContent({ authState, onSignedOut }) {
         </ErrorBoundary>
       </main>
 
-      <nav className="nav-bar" role="tablist">
+      <nav className="nav-bar" role="tablist" aria-label="Workspace" onKeyDown={event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')];
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+          : (tabs.indexOf(event.target) + delta + tabs.length) % tabs.length;
+        tabs[index].focus();
+        tabs[index].click();
+      }}>
         {NAV.map((t) => {
           const isActive = view === t.v || (t.v === "more" && MORE_VIEWS.has(view));
           return (
             <button key={t.v} onClick={() => handleNavigate(t.v)}
               className={`nav-btn ${isActive ? "active" : ""}`}
-              role="tab" aria-selected={isActive}>
+              role="tab" aria-selected={isActive} aria-controls="workspace" tabIndex={isActive ? 0 : -1}>
               <t.Icon size={22} className="nav-icon" />
               <span className="nav-label">{t.l}</span>
               {isActive && <div className="nav-indicator" />}

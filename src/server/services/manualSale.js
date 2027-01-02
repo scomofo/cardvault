@@ -2,6 +2,7 @@ import { get, run, runInImmediateTransaction } from "../database.js";
 import { ITEM_FIELD_MAP, LISTING_FIELD_MAP, SALE_FIELD_MAP } from "../mappers/fieldMaps.js";
 import { toCamel } from "../mappers/recordMappers.js";
 import { markListingSold } from "./listingStateSync.js";
+import { saleCost } from "./saleCost.js";
 import { readOrders } from "./orderRead.js";
 
 function reject(status, message) {
@@ -22,6 +23,21 @@ function loadReceipt(saleId, orderId, cardId, listingId) {
     item: toCamel(get("SELECT * FROM user_items WHERE id = ?", [cardId]), ITEM_FIELD_MAP),
     listing: listingId ? toCamel(get("SELECT * FROM listings WHERE id = ?", [listingId]), LISTING_FIELD_MAP) : null,
   };
+}
+
+// Check every sibling listing, even when a sale request omits the listing ID.
+export function manualSaleConflict(cardId) {
+  if (!cardId) return null;
+  if (get("SELECT 1 FROM grouped_draft_items WHERE item_id=?", [cardId])) return "Release this group reservation in Batch before selling a single copy.";
+  const exposed = get(`SELECT l.id FROM listings l LEFT JOIN listing_channels c ON c.listing_id=l.id
+      WHERE l.card_id=? AND (
+        l.publish_status IN ('publishing','publish_unknown','needs_review','handoff_submitted','handoff_accepted','handoff_exception')
+        OR c.status IN ('publishing','publish_unknown','needs_review','handoff_submitted','handoff_accepted','handoff_exception')
+        OR (l.status NOT IN ('sold','ended') AND l.external_listing_id IS NOT NULL
+          AND l.external_listing_id != '' AND l.external_listing_id != l.platform || '-' || substr(l.id,1,12))
+        OR (c.status IN ('active','revised') AND COALESCE(c.external_listing_id,'') != c.marketplace || '-' || substr(l.id,1,12))
+      ) LIMIT 1`, [cardId]);
+  return exposed ? "Sync the marketplace order or end the live listing before recording a separate sale. Resolve any pending publication or handoff first." : null;
 }
 
 // A manual sale is a single paid order for one physical inventory record.
@@ -46,11 +62,12 @@ export function recordManualSale(input) {
     if (sale || order) {
       // A replay returns current state, even if the order has since shipped.
       // Never upsert the stale pending order or original shipping estimate.
+      const receipt = get("SELECT original_fees FROM manual_sale_receipts WHERE order_id=?", [orderId]);
       if (!sale || !order || sale.order_id !== orderId || order.sale_id !== id ||
           sale.card_id !== cardId || order.item_id !== cardId ||
           sale.listing_id !== listingId || order.listing_id !== listingId ||
           sale.platform !== platform || sale.sale_price !== price || sale.date !== date ||
-          order.shipping_charge !== shipping || sale.fees !== fees ||
+          order.shipping_charge !== shipping || (receipt?.original_fees ?? sale.fees) !== fees ||
           (sale.tracking_number !== tracking && !get("SELECT 1 FROM shipments WHERE order_id = ?", [orderId]))) {
         reject(409, "Sale or order ID already used by a different transaction");
       }
@@ -65,6 +82,8 @@ export function recordManualSale(input) {
         get("SELECT 1 FROM orders WHERE item_id = ? OR listing_id = ?", [cardId, listingId])) {
       reject(409, "This card already has a sale or order. Check Sales before trying again.");
     }
+    const conflict = manualSaleConflict(cardId);
+    if (conflict) reject(409, conflict);
     if (listingId) {
       const listing = get("SELECT * FROM listings WHERE id = ?", [listingId]);
       if (!listing) reject(404, "Listing not found");
@@ -72,8 +91,8 @@ export function recordManualSale(input) {
       if (["sold", "ended"].includes(listing.status)) reject(409, "Listing is already closed");
     }
 
-    const basis = validatedAmount(item.cost_basis ?? 0, "costBasis");
-    const profit = Math.round((price - basis - fees - shipping) * 100) / 100;
+    const basis = saleCost(item);
+    const profit = basis == null ? null : Math.round((price - basis - fees - shipping) * 100) / 100;
     run(`INSERT INTO sales (id, order_id, card_id, listing_id, card_name, card_set,
            platform, sale_price, cost_basis, fees, shipping_cost, net_profit, tracking_number, date)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -82,6 +101,7 @@ export function recordManualSale(input) {
            fees, shipping_charge, payment_status, fulfillment_status, sold_at)
          VALUES (?,?,?,?,?,?,?,?,'paid','pending',?)`,
     [orderId, id, cardId, listingId, platform, price, fees, shipping, date]);
+    run("INSERT INTO manual_sale_receipts(order_id,original_fees) VALUES(?,?)", [orderId,fees]);
     if (listingId) markListingSold(listingId, price, date);
     run(`UPDATE user_items SET status = 'sold', sale_status = 'sold', profit_realized = ?,
          sold_at = ?, listing_status = CASE WHEN ? IS NOT NULL THEN 'ended' ELSE listing_status END,

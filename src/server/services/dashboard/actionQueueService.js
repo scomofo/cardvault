@@ -59,7 +59,7 @@ export function getActionQueue() {
         ORDER BY created_at DESC
         LIMIT 1
       )
-    WHERE orders.fulfillment_status = 'shipping_exception'
+    WHERE orders.payment_status='paid' AND orders.fulfillment_status = 'shipping_exception'
        OR shipments.status = 'exception'
        OR shipments.label_status = 'failed'
   `)) {
@@ -136,7 +136,7 @@ export function getActionQueue() {
     });
   }
 
-  for (const order of all(`SELECT id, sale_price, platform FROM orders WHERE fulfillment_status IN ('pending', 'paid')`)) {
+  for (const order of all(`SELECT id, sale_price, platform FROM orders WHERE payment_status='paid' AND fulfillment_status IN ('pending','paid','processing','label_purchased')`)) {
     queue.push({
       queue: "ship_now",
       item: order.id,
@@ -166,8 +166,8 @@ export function getActionQueue() {
 
   for (const item of all(`
     SELECT item_id, name, age_days, market_price,
-      (SELECT recommended_price_cents FROM pricing_recommendations
-       WHERE pricing_recommendations.item_id = aging_inventory_view.item_id
+      (SELECT recommended_price_cents FROM supported_prices
+       WHERE supported_prices.item_id = aging_inventory_view.item_id
        ORDER BY created_at DESC LIMIT 1) AS recommended_price_cents
     FROM aging_inventory_view WHERE age_days >= 30 ORDER BY age_days DESC LIMIT 25`)) {
     const marketMovement = Number(item.market_price || 0) > 0 ? 10 : 0;

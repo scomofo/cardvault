@@ -1,3 +1,4 @@
+import { gradedCard, inspectedCondition } from "../../../lib/listingContent.js";
 import { get, run } from "../../database.js";
 import { generateListingDrafts } from "../listings/listingGenerator.js";
 
@@ -30,12 +31,13 @@ export function automateListingGeneration({
     const item = get(`SELECT * FROM user_items WHERE id = ?`, [draft.card_id]);
     const imageCount = Number(Boolean(item?.front_img_id)) + Number(Boolean(item?.back_img_id));
     const shippingProfile = buildShippingProfile(item);
-    const hasCondition = Boolean(item?.condition);
+    const hasCondition = item?.condition_known === 1 && Boolean(inspectedCondition(item));
     const ready =
       Boolean(draft.listing_title) &&
       Number(draft.start_price || 0) > 0 &&
       hasCondition &&
-      imageCount >= 1 &&
+      imageCount === 2 && item.front_img_id !== item.back_img_id &&
+      (platform !== "ebay" || (item.type === "sports" && !gradedCard(item))) &&
       Boolean(draft.category_path) &&
       Boolean(shippingProfile.service);
 

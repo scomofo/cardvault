@@ -15,6 +15,6 @@ export function buildItemSpecifics(item) {
     Rookie: item.is_rookie || /rookie/i.test(item.rarity || "") ? "Yes" : "No",
     Autograph: item.has_autograph ? "Yes" : "No",
     Memorabilia: item.is_memorabilia ? "Yes" : "No",
-    Condition: item.condition || "",
+    Condition: item.grade || item.condition_known === 0 ? "" : item.condition || "",
   };
 }

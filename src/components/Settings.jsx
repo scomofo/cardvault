@@ -3,17 +3,20 @@ import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
 import { fmtShort } from "../lib/utils";
 import {
-  automationAPI, marketplacesAPI, feeModelsAPI, listingTemplatesAPI, imagesAPI, migrateAPI,
-  itemsAPI, salesAPI, ordersAPI, listingsAPI, purchasesAPI, tradesAPI, watchlistAPI, gradingsAPI, settingsAPI,
+  itemsAPI, ordersAPI, automationAPI, marketplacesAPI, feeModelsAPI, listingTemplatesAPI, imagesAPI, migrateAPI,
+  settingsAPI,
 } from "../lib/api";
 import { PLATFORMS, PLATFORM_FEES } from "../lib/constants";
 import { clearFeeModelCache } from "../hooks/useFeeModels";
 import { createBackupPayload, missingBackupRecords, normalizeBackupState } from "../lib/backupState";
+import { summarizeCatalog } from "../lib/valuation";
+import { saleSummary } from "../lib/salesViewState";
 import { genSalesCSV } from "../lib/exports";
 import { collectBackupImages, restorePhotos, validateRestore } from "../lib/collectionPhotos";
-import { clearAllImages, exportAllImages, importAllImages, loadImage } from "../lib/storage";
+import { clearAppData, clearAllImages, exportAllImages, importAllImages, loadImage } from "../lib/storage";
 import { IconDownload, IconUpload, IconTrash, IconBarChart, IconCheck, IconZap, IconPlus, Spinner } from "./Icons";
 
+import ServerBackups from "./settings/ServerBackups";
 import ReferenceChecklists from "./settings/ReferenceChecklists";
 import ApiKeySection from "./settings/ApiKeySection";
 import EbayConnectionSection from "./settings/EbayConnectionSection";
@@ -498,7 +501,8 @@ export default function Settings() {
   const restoreRef = useRef(null);
   const [transferring, setTransferring] = useState(false);
 
-  const totalVal = useMemo(() => catalog.filter((c) => c.status !== "sold").reduce((s, c) => s + (parseFloat(c.priceEstimate?.mid) || 0), 0), [catalog]);
+  const statement = useMemo(() => saleSummary(sales, orders), [sales, orders]);
+  const totalVal = useMemo(() => summarizeCatalog(catalog).value, [catalog]);
   const totalCost = useMemo(() => catalog.reduce((s, c) => s + (parseFloat(c.costBasis) || 0), 0), [catalog]);
   const tradeBalance = useMemo(() => trades.reduce((s, t) => s + (parseFloat(t.receivedValue) || 0) - (parseFloat(t.gaveValue) || 0), 0), [trades]);
   const [refreshingPricing, setRefreshingPricing] = useState(false);
@@ -508,14 +512,16 @@ export default function Settings() {
     if (refreshingPricing) return;
     setRefreshingPricing(true);
     try {
+      if (!useServer || (await flushSync()).pendingCount) throw new Error("Finish syncing your cards before refreshing.");
       const summary = await automationAPI.refreshAllPricing();
+      if (summary.refreshed > 0) hydrateCollections({ catalog: await itemsAPI.list() });
       setLastPricingRefresh(summary);
       if (summary.failed > 0) {
         toast.error(`Refreshed ${summary.refreshed}/${summary.total} - ${summary.failed} failed`);
       } else if (summary.total === 0) {
         toast.info("No owned cards to refresh");
       } else {
-        toast.success(`Refreshed pricing for ${summary.refreshed} card${summary.refreshed === 1 ? "" : "s"}`);
+        toast.info(`${summary.refreshed} new results · ${summary.cached} cached · ${summary.unavailable} unavailable`);
       }
     } catch (error) {
       toast.error(`Pricing refresh failed: ${error.message || "unknown error"}`);
@@ -525,45 +531,33 @@ export default function Settings() {
   };
 
   const clearAll = async () => {
-    if (!window.confirm("Delete ALL data? This cannot be undone.")) return;
-
-    const status = await flushSync();
-    if (status.pendingCount) { toast.error("Resolve pending changes before clearing data."); return; }
-    if (useServer) {
-      const results = await Promise.allSettled([
-        ...catalog.map((c) => itemsAPI.delete(c.id)),
-        ...sales.map((s) => salesAPI.delete(s.id)),
-        ...orders.map((o) => ordersAPI.delete(o.id)),
-        ...listings.map((l) => listingsAPI.delete(l.id)),
-        ...purchases.map((p) => purchasesAPI.delete(p.id)),
-        ...trades.map((t) => tradesAPI.delete(t.id)),
-        ...watchlist.map((w) => watchlistAPI.delete(w.id)),
-        ...gradings.map((g) => gradingsAPI.delete(g.id)),
-        settingsAPI.update({ userName: "", shipFrom: "" }),
-      ]);
-      // A 404 means the record is already gone (e.g. a prior attempt
-      // partially succeeded) — treat that as done, not a failure, or a
-      // retry after any real failure could never succeed: every
-      // already-deleted record would report "not found" forever.
-      const failed = results.filter((r) => r.status === "rejected" && r.reason?.status !== 404).length;
-      if (failed > 0) {
-        toast.error(`${failed} item${failed === 1 ? "" : "s"} failed to delete on the server — try again before assuming your data is gone`);
-        return;
+    if (sales.length || orders.length) {
+      toast.error("Keep this vault for its order and sale history.");
+      return;
+    }
+    const scope = useServer ? "on this server and device" : "on this device only";
+    if (!window.confirm("Clear your collection and profile " + scope + "? This also removes unsent batches and checklists from this browser. This cannot be undone.")) return;
+    setTransferring(true);
+    let cleared = false;
+    try {
+      const status = await flushSync();
+      if (status.pendingCount || status.storageError) throw new Error("Resolve pending changes first.");
+      if (useServer) {
+        const records = { catalog: catalog.map(card => JSON.stringify([card.id, card.updatedAt])) };
+        for (const [key, rows] of Object.entries({ listings, purchases, trades, watchlist, gradings })) {
+          records[key] = rows.map(row => row.id);
+        }
+        await migrateAPI.reset(records);
+        cleared = true;
       }
-    }
-
-    hydrateCollections({ catalog: [], sales: [], orders: [], listings: [], purchases: [], trades: [], watchlist: [], gradings: [] });
-    setUserName("");
-    setShipFrom("");
-    await flushSync();
-    const keysToRemove = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith("cv8_")) keysToRemove.push(key);
-    }
-    keysToRemove.forEach((k) => localStorage.removeItem(k));
-    await clearAllImages().catch(() => {});
-    toast.info("All data cleared");
+      hydrateCollections({ catalog: [], sales: [], orders: [], listings: [], purchases: [], trades: [], watchlist: [], gradings: [] });
+      await flushSync();
+      await clearAllImages();
+      clearAppData();
+      window.location.reload();
+    } catch (error) {
+      toast.error((cleared ? "Server cleared. Device cleanup failed. " : "Reset stopped. ") + error.message);
+    } finally { setTransferring(false); }
   };
 
   const backupData = async () => {
@@ -613,6 +607,7 @@ export default function Settings() {
         // A conflicting ID created during the upload rolls back the restore.
         const options = empty ? { userName: name, shipFrom: address, restoreEmpty: true } : { restoreMissing: true };
         await migrateAPI.send({ ...additions, ...options });
+        if (additions.orders.length) additions.orders = await ordersAPI.list();
         hydrateCollections(additions, { merge: true });
       } else {
         const setters = { purchases: setPurchases, catalog: setCatalog, listings: setListings, sales: setSales,
@@ -632,7 +627,7 @@ export default function Settings() {
 
   const exportSalesCSV = () => {
     if (sales.length === 0) { toast.error("No sales to export"); return; }
-    const csv = genSalesCSV(sales);
+    const csv = genSalesCSV(statement.lines);
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = `cardvault-sales-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
@@ -683,12 +678,13 @@ export default function Settings() {
           </div>
           <div className="stat-item">
             <div className="text-xxs text-dim">Revenue</div>
-            <div className="text-grn fw-800" style={{ fontSize: 18 }}>{fmtShort(sales.reduce((s, x) => s + x.salePrice, 0))}</div>
+            <div className="text-grn fw-800" style={{ fontSize: 18 }}>{fmtShort(statement.revenue)}</div>
           </div>
           <div className="stat-item">
             <div className="text-xxs text-dim">Net Profit</div>
-            <div className="fw-800" style={{ fontSize: 18, color: sales.reduce((s, x) => s + x.netProfit, 0) >= 0 ? "var(--grn)" : "var(--red)" }}>
-              {fmtShort(sales.reduce((s, x) => s + x.netProfit, 0))}
+            <div className="fw-800" style={{ fontSize: 18, color: statement.profit >= 0 ? "var(--grn)" : "var(--red)" }}>
+              {statement.profit == null ? "Pending" : fmtShort(statement.profit)}
+              {!!statement.waiting && <div className="text-xxs text-dim">{statement.waiting} pending</div>}
             </div>
           </div>
         </div>
@@ -706,11 +702,11 @@ export default function Settings() {
         ) : (
           <>
             <div style={{ maxHeight: 200, overflowY: "auto" }} className="mt-6">
-              {sales.map((s, i) => (
+              {statement.lines.map((s, i) => (
                 <div key={i} className="flex items-center text-xxs" style={{ padding: "6px 0", borderBottom: "1px solid var(--brd)" }}>
                   <span className="flex-1 truncate">{s.cardName}</span>
                   <span className="text-grn fw-700" style={{ width: 70, textAlign: "right" }}>{fmtShort(s.salePrice)}</span>
-                  <span style={{ width: 70, textAlign: "right", color: s.netProfit >= 0 ? "var(--grn)" : "var(--red)" }}>{s.netProfit >= 0 ? "+" : ""}{fmtShort(s.netProfit)}</span>
+                  <span style={{ width: 70, textAlign: "right", color: s.netProfit >= 0 ? "var(--grn)" : "var(--red)" }}>{s.netProfit == null ? "Pending" : (s.netProfit >= 0 ? "+" : "") + fmtShort(s.netProfit)}</span>
                   <span className="text-dim" style={{ width: 60, textAlign: "right" }}>{s.platform}</span>
                 </div>
               ))}
@@ -723,20 +719,19 @@ export default function Settings() {
       <div className="card mb-12">
         <div className="lbl">Pricing Data</div>
         <div className="text-xxs text-dim mt-6">
-          Re-fetches market prices for every owned card from the configured source
-          (eBay Browse by default). Runs sequentially with a short delay between
-          calls to stay under rate limits. Active-listing data, not sold comps.
+          Checks up to 500 owned cards, oldest first. Recent results are cached.
+          eBay Browse returns active asking prices only. They never set portfolio values or sale recommendations.
         </div>
         <button
           className="btn btn-primary btn-sm mt-8"
           onClick={refreshAllPricing}
-          disabled={refreshingPricing}
+          disabled={!useServer || refreshingPricing}
         >
-          {refreshingPricing ? <Spinner size={12} /> : <IconZap size={12} />} Refresh All Prices
+          {refreshingPricing ? <Spinner size={12} /> : <IconZap size={12} />} Refresh price references
         </button>
         {lastPricingRefresh && (
           <div className="text-xxs text-dim mt-6">
-            Last run: {lastPricingRefresh.refreshed}/{lastPricingRefresh.total} refreshed
+            Last run · {lastPricingRefresh.refreshed}/{lastPricingRefresh.total} new results · {lastPricingRefresh.cached} cached · {lastPricingRefresh.unavailable} unavailable
             {lastPricingRefresh.failed > 0 ? ` (${lastPricingRefresh.failed} failed)` : ""}
             {" - "}
             {(lastPricingRefresh.durationMs / 1000).toFixed(1)}s
@@ -746,17 +741,20 @@ export default function Settings() {
 
       <div className="card mb-12">
         <div className="lbl">Backup & Restore</div>
+        {useServer && <ServerBackups />}
+        <h4>Portable collection</h4>
         <div className="flex gap-8 mt-8">
           <button className="btn btn-primary btn-sm" disabled={transferring} onClick={backupData}><IconDownload size={12} /> Backup</button>
           <button className="btn btn-outline btn-sm" disabled={transferring} onClick={() => restoreRef.current?.click()}><IconUpload size={12} /> Restore</button>
           <input ref={restoreRef} type="file" accept=".json" style={{ display: "none" }} onChange={restoreData} />
         </div>
-        <div className="text-xxs text-dim mt-6">{transferring ? "Checking records and photos…" : "JSON includes your collections and card photos. Keep a separate database backup for marketplace history, shipping labels and connections."}</div>
+        <div className="text-xxs text-dim mt-6">{transferring ? "Checking records and photos…" : "JSON restores saved cards, photos and included records. Inventory-only files recover cards without sale or return history. Use a full server backup for complete settlement history, marketplace links, labels and connections."}</div>
       </div>
 
       <div className="card" style={{ borderColor: "var(--red-brd)" }}>
         <div className="lbl" style={{ color: "var(--red)" }}>Danger Zone</div>
-        <button className="btn btn-danger btn-sm mt-6" disabled={transferring} onClick={clearAll}><IconTrash size={12} /> Clear All Data</button>
+        <p className="text-xs text-dim mt-8">Clears this collection, profile and local work. Server photos, connections, shared checklists and backups are kept. Sales, orders or shared batches block a server reset.</p>
+        <button className="btn btn-danger btn-sm mt-6" disabled={transferring} onClick={clearAll}><IconTrash size={12} /> Clear collection</button>
       </div>
     </div>
   );

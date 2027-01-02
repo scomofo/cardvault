@@ -4,7 +4,7 @@ Choose one personal Windows PC or Mac that stays awake while you work. It stores
 
 ## Before starting
 
-1. Finish open batches on their original devices. Wait for all writes and photo uploads to finish. Save the original checklist files. If you have an existing collection, follow **Move an existing collection** below before starting the host.
+1. Finish open batches or share their latest revision on the source server. Wait for all writes and photo uploads to finish. Save the original checklist files or share them first. If you have an existing collection, follow **Move an existing collection** below before starting the host.
 2. Install [Node.js 22 or 24 LTS](https://nodejs.org/) on the host and [Tailscale](https://tailscale.com/download) on every device. Sign in with the same personal account. Use untagged devices. On a Mac, install the [command line integration](https://tailscale.com/docs/reference/tailscale-cli) if needed. Check that `tailscale status` works.
 3. Use [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates). Choose a neutral computer name first. Certificate logs publicly record the DNS name. Keep **Funnel off**. Use [Serve](https://tailscale.com/docs/features/tailscale-serve) only. This setup refuses to change existing services or open router ports.
 4. Download and extract a fresh copy of the repository on the host. In that folder open PowerShell or Terminal and run `npm ci`. Leave `PROXY_TOKEN` unset. No sample environment file, API key, domain purchase or external database is needed.
@@ -26,6 +26,6 @@ The launcher builds a fresh UI in a temporary folder and keeps the web server on
 
 ## Test the handoff
 
-Save a draft with front and back photos on iPhone. Wait for uploads, then refresh on the other computer. Check both images and the cost. Stop and restart the host, then check again. No live listing or AI call is necessary. Avoid editing the same card in two tabs at once. Refresh before switching devices. Unfinished batches, checklists, pending changes and usage counters stay in their original browser profile. Reimport checklists wherever you scan.
+Save a draft with front and back photos on iPhone. Wait for uploads, then refresh on the other computer. Check both images and the cost. Stop and restart the host, then check again. No live listing or AI call is necessary. Avoid editing the same card in two tabs at once. Refresh before switching devices. For an unfinished [batch](Batch-Intake.md), choose **Share batch** before changing devices, then **Resume** on the other device. Use **More → Settings → Reference checklists → Share checklist** and **Shared checklists → Save to device** to transfer local matching data. Unshared work, pending changes and usage counters remain on the original device.
 
-Repeat the stopped backup regularly and test restoring a copy before retiring the old data. For rollback, stop the new server and reopen the original app and browser profile. Preserve any newer work separately before reverting. The two copies do not merge automatically.
+Enable [verified daily backups](Backup-and-Recovery.md) or repeat the stopped backup regularly. Test restoring a separate copy before retiring the old data. For rollback, stop the new server and reopen the original app and browser profile. Preserve any newer work separately before reverting. The two copies do not merge automatically.

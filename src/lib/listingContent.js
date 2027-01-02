@@ -12,11 +12,20 @@ export function ungradedCardCondition(value) {
 }
 
 const clean = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+export function gradedCard(card) {
+  return [card.grade, card.gradingCompany, card.grading_company, card.certNumber, card.cert_number].some(clean);
+}
+
+export function inspectedCondition(card) {
+  const known = card.conditionKnown ?? card.condition_known;
+  return known === 0 || known === false ? null : ungradedCardCondition(card.condition);
+}
+
 export function buildDraftContent(card = {}) {
   const name = clean(card.playerName || card.player_name || card.name);
   const set = clean(card.cardSet || card.card_set || card.set);
   const number = clean(card.cardNumber ?? card.card_number ?? card.number);
-  const condition = ungradedCardCondition(card.condition);
+  const condition = !gradedCard(card) && inspectedCondition(card);
   const parts = [card.year, set, name, number && `#${number}`, card.parallel].map(clean).filter(Boolean);
   const listingTitle = [...new Set(parts)].join(" ").slice(0, 80);
   const listingDescription = [
@@ -40,7 +49,7 @@ export function draftReviewValues(listing, card = {}) {
     listingDescription: clean(description) ? description : defaults.listingDescription,
     startPrice: String(listing.startPrice ?? listing.start_price ?? ""),
     shipping: String(listing.shipping ?? ""),
-    condition: ungradedCardCondition(card.condition)?.value || "",
+    condition: inspectedCondition(card)?.value || "",
   };
 }
 
@@ -64,6 +73,7 @@ export function draftContentIssues(listing, card = {}) {
   const price = listing.startPrice ?? listing.start_price;
   const shipping = listing.shipping;
   const issues = [];
+  if (gradedCard(card)) issues.push("This is a graded card. The eBay review supports raw sports cards only.");
   if (!clean(card.name || card.playerName || card.player_name)) issues.push("Identify the card before publishing.");
   if (!title || title.length > 80) issues.push("Enter a listing title of 1–80 characters.");
   if (!description) issues.push("Add a description for the buyer.");

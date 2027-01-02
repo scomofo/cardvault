@@ -1,4 +1,5 @@
-import { all, get, run } from "../../database.js";
+import { pricingIdentity } from "../../../lib/valuation.js";
+import { all, get, run, runInImmediateTransaction } from "../../database.js";
 import { uid } from "../../routes/shared.js";
 import { fetchSportsCardsProPrice } from "./sportscardspro.js";
 import { fetchEbayBrowsePrice } from "./ebayBrowsePrice.js";
@@ -78,6 +79,7 @@ function insertSnapshot(itemId, snapshot) {
     );
   }
 
+  if (snapshot.source === "ebay-browse-active" || snapshot.sampleSize < 2) return { snapshotId, recommendations: {} };
   const recommendations = recommendationFromSnapshot(snapshot);
   const explanation = `Quick sale follows the last comp less 10%, market tracks the last comp, and premium leans toward the recent high range.`;
 
@@ -119,6 +121,25 @@ function insertSnapshot(itemId, snapshot) {
     ],
   );
 
+  // Save the observed median, separately from recommended listing prices.
+  // Never overwrite a value the collector entered or imported explicitly.
+  const item = get("SELECT price_estimate, price_history FROM user_items WHERE id=?", [itemId]);
+  let estimate, history;
+  try {
+    estimate = JSON.parse(item.price_estimate);
+    history = JSON.parse(item.price_history) ?? [];
+  } catch { return { snapshotId, recommendations }; }
+  if (Array.isArray(history) && (!estimate || ["matched_sales", "ai_estimate_unverified"].includes(estimate.evidence))) {
+    const date = snapshot.observedAt.slice(0, 10);
+    const mid = centsToDollars(snapshot.marketPriceCents);
+    const fields = { currency: "CAD", evidence: "matched_sales", date,
+      source: snapshot.source, match: snapshot.rawPayload.identity, sampleSize: snapshot.sampleSize };
+    const prior = history.filter((row) => !(row?.evidence === "matched_sales" && row.date === date && row.match === fields.match));
+    run("UPDATE user_items SET price_estimate=?, price_history=? WHERE id=?", [
+      JSON.stringify({ ...fields, mid, costBasisKnown: estimate?.costBasisKnown }),
+      JSON.stringify([...prior, { ...fields, price: mid }]), itemId,
+    ]);
+  }
   return { snapshotId, recommendations };
 }
 
@@ -129,8 +150,8 @@ const SNAPSHOT_TTL_HOURS = Number.isFinite(parsedSnapshotTtlHours) && parsedSnap
 
 function getRecentSnapshot(itemId, ttlHours) {
   return get(
-    `SELECT id FROM price_snapshots
-     WHERE item_id = ? AND observed_at > datetime('now', ?)
+    `SELECT id FROM current_price_references
+     WHERE item_id = ? AND datetime(observed_at) > datetime('now', ?)
      ORDER BY observed_at DESC LIMIT 1`,
     [itemId, `-${ttlHours} hours`],
   );
@@ -142,7 +163,7 @@ export async function refreshPricingForItem(itemId, { source, forceRefresh = fal
 
   if (!forceRefresh) {
     const cached = getRecentSnapshot(itemId, SNAPSHOT_TTL_HOURS);
-    if (cached) return getPricingForItem(itemId);
+    if (cached) return { ...getPricingForItem(itemId), outcome: "cached" };
   }
 
   const resolvedSource = source || defaultPricingSource();
@@ -150,10 +171,16 @@ export async function refreshPricingForItem(itemId, { source, forceRefresh = fal
   if (!snapshot) {
     // Source returned no data (e.g. eBay Browse found zero priced listings).
     // Return the most recent existing snapshot rather than writing a null row.
-    return getPricingForItem(itemId);
+    return { ...getPricingForItem(itemId), outcome: "unavailable" };
   }
-  insertSnapshot(itemId, snapshot);
-  return getPricingForItem(itemId);
+  runInImmediateTransaction(() => {
+    const current = get("SELECT * FROM user_items WHERE id=?", [itemId]);
+    if (!current || pricingIdentity(current) !== pricingIdentity(item) || current.updated_at !== item.updated_at) {
+      throw new Error("Card changed during lookup. Check again.");
+    }
+    insertSnapshot(itemId, snapshot);
+  });
+  return { ...getPricingForItem(itemId), outcome: "refreshed" };
 }
 
 /**
@@ -172,7 +199,7 @@ export async function lookupPricingByCatalogCard(lookup) {
  */
 export function getPricingHistory(itemId) {
   return all(
-    `SELECT * FROM price_snapshots WHERE item_id = ? ORDER BY observed_at DESC, created_at DESC`,
+    `SELECT * FROM current_price_references WHERE item_id = ? ORDER BY observed_at DESC, created_at DESC`,
     [itemId],
   );
 }
@@ -184,7 +211,7 @@ export function getPricingHistory(itemId) {
  */
 export function getLatestPricing(itemId) {
   return get(
-    `SELECT * FROM price_snapshots WHERE item_id = ? ORDER BY observed_at DESC, created_at DESC LIMIT 1`,
+    `SELECT * FROM current_price_references WHERE item_id = ? ORDER BY observed_at DESC, created_at DESC LIMIT 1`,
     [itemId],
   );
 }
@@ -196,7 +223,7 @@ export function getLatestPricing(itemId) {
  */
 export function getPricingRecommendations(itemId) {
   return all(
-    `SELECT * FROM pricing_recommendations WHERE item_id = ? ORDER BY created_at DESC`,
+    `SELECT * FROM supported_prices WHERE item_id = ? ORDER BY created_at DESC`,
     [itemId],
   );
 }
@@ -211,7 +238,7 @@ export function getPricingForItem(itemId) {
   return {
     latest,
     history: getPricingHistory(itemId),
-    recommendations: getPricingRecommendations(itemId),
+    recommendations: latest ? getPricingRecommendations(itemId).filter((price) => price.snapshot_id === latest.id) : [],
     comps: latest
       ? all(`SELECT * FROM price_comps WHERE snapshot_id = ? ORDER BY comp_date DESC, created_at DESC`, [
           latest.id,

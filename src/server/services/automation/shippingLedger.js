@@ -15,7 +15,7 @@ export function applyShippingCosts(order, { shippingCost, packagingCost, trackin
     const oldPackaging = sale.packaging_cost ?? 0;
     const nextPostage = postage[i] ?? oldPostage;
     const nextPackaging = packaging[i] ?? oldPackaging;
-    const net = Math.round(((sale.net_profit ?? 0) + oldPostage - nextPostage + oldPackaging - nextPackaging) * 100) / 100;
+    const net = sale.net_profit == null ? null : Math.round((sale.net_profit + oldPostage - nextPostage + oldPackaging - nextPackaging) * 100) / 100;
     run(`UPDATE sales SET tracking_number = COALESCE(?, tracking_number),
          shipping_cost = ?, packaging_cost = ?, net_profit = ? WHERE id = ?`,
     [trackingNumber || null, nextPostage, nextPackaging, net, sale.id]);

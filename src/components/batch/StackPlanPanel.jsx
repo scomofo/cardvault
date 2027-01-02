@@ -2,9 +2,10 @@ import { useState } from "react";
 import { heldGroups, groupCsv, researchTerms } from "../../lib/stackPlan";
 import { approvalKey } from "../../lib/priceChecks";
 import { PaidSearchEstimate } from "../TokenUsage";
+import { GroupEditor } from "./GroupDrafts";
 import BatchPhoto from "./BatchPhoto";
 
-const labels = { quantity: "Quantity listing", player: "Player lot", team: "Team lot", bulk: "Bulk" };
+const labels = { lot: "Lot", quantity: "Quantity listing", player: "Player lot", team: "Team lot", bulk: "Bulk" };
 function download(group, entries) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob(["\ufeff", groupCsv(group, entries)], { type: "text/csv;charset=utf-8" }));
@@ -17,9 +18,9 @@ function Groups({ actions, disabled }) {
   const { plan, session } = actions;
   const holds = heldGroups(session.entries);
   if (!plan.groups.length && !holds.length) return null;
-  return <details className="stack-section">
+  return <details className="stack-section" open={holds.length > 0}>
     <summary>Lots and quantity listings · {plan.groups.length} suggested · {holds.length} held</summary>
-    <p className="batch-help">Suggestions cover the whole batch. Holding a group keeps every copy out of individual drafts. Export a packing list or release it at any time. Create the combined listing separately.</p>
+    <p className="batch-help">Suggestions cover the whole batch. Holding a group keeps every copy out of individual drafts. Review the group and save one draft to reserve all copies. You can also export a packing list or release the hold.</p>
     {[...holds, ...plan.groups].map((group) => <div className="stack-group" key={group.id || group.members[0]}>
       <div><strong>{labels[group.kind]} · {group.title}</strong>
         <span>{group.members.length} {group.members.length === 1 ? "card" : "cards"}{group.id ? " on hold" : ""}</span></div>
@@ -28,9 +29,10 @@ function Groups({ actions, disabled }) {
         return <li key={id}>{[entry.storageLocation, entry.card.year, entry.card.set, entry.card.name,
           entry.card.number && "#" + entry.card.number, entry.card.parallel].filter(Boolean).join(" · ")}</li>;
       })}</ul>
+      {group.id && <GroupEditor key={group.id + group.members.join(",")} actions={actions} disabled={disabled} group={group} />}
       <div className="batch-toolbar">
         {group.id ? <>
-          <button className="btn btn-outline" onClick={() => download(group, session.entries)}>Export group CSV</button>
+          <button className="btn btn-outline" onClick={() => download(group, session.entries)}>Export packing list</button>
           <button className="btn btn-ghost" disabled={disabled} onClick={() => actions.release(group.id)}>Release group</button>
         </> : <button className="btn btn-outline" disabled={disabled} onClick={() => actions.hold(group)}>Hold {group.members.length} for {labels[group.kind].toLowerCase()}</button>}
       </div>

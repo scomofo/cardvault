@@ -3,6 +3,7 @@ import { pickShippingProviderService } from "../../integrations/shipping/shippin
 import { shipmentStateFromService, shipmentFulfillmentStatus } from "../../integrations/shipping/shipmentState.js";
 import { SHIPPING_CLAIM_TTL_MS } from "../../integrations/shipping/purchaseTiming.js";
 import { uid } from "../../routes/shared.js";
+import { readDestination } from "../marketplaces/ebayParcel.js";
 import { applyShippingCosts } from "./shippingLedger.js";
 
 function firstDefined(...values) {
@@ -47,6 +48,13 @@ export async function automateShipment(orderId, options = {}) {
 }
 
 async function prepareShipment(orderId, options = {}) {
+  if (get("SELECT 1 FROM ebay_parcels WHERE order_id=?", [orderId])) {
+    const verified = await readDestination(orderId);
+    if (!options.destination || Object.keys(verified).some((k) => verified[k] !== options.destination[k])) {
+      throw new Error("Review the current eBay shipping address before purchasing postage.");
+    }
+    options = { ...options, destination: verified, destinationCountry: verified.country, destinationPostalCode: verified.postalCode };
+  }
   const weightOz = Number(options.weightOz ?? 3);
   if (!Number.isFinite(weightOz) || weightOz <= 0) throw new Error("Package weight must be positive");
   const packageType = options.packageType || "card_mailer";
@@ -89,8 +97,8 @@ async function prepareShipment(orderId, options = {}) {
   }
 
   const { shipmentId } = claim;
-  const country = options.destinationCountry || order.destination_country || "CA";
-  const destinationPostalCode = firstDefined(options.destinationPostalCode, options.destination_postal_code, order.destination_postal_code);
+  const country = options.destinationCountry || options.destination?.country || order.destination_country || "CA";
+  const destinationPostalCode = firstDefined(options.destinationPostalCode, options.destination_postal_code, options.destination?.postalCode, order.destination_postal_code);
   let service;
   try {
     service = await pickShippingProviderService({

@@ -1,4 +1,6 @@
 import express from "express";
+import { createBackupManager } from "./src/server/services/backups.js";
+import { registerBackupRoutes } from "./src/server/routes/backups.routes.js";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { config } from "dotenv";
@@ -6,6 +8,7 @@ import { existsSync } from "node:fs";
 import { resolve as pathResolve } from "node:path";
 import { initDB, get as dbGet, run as dbRun } from "./src/server/database.js";
 import { seedReferenceData } from "./src/server/seed.js";
+import { startPortfolioObservations } from "./src/server/routes/dashboard.routes.js";
 import { registerRoutes } from "./src/server/routes/index.js";
 import { authCheck, enforceTrustedHostAndOrigin, requireProtectedConfigWrite, requireSession } from "./src/server/auth.js";
 import { getTrustedDevHosts, isAllowedDevOrigin } from "./src/server/networkTrust.js";
@@ -24,7 +27,7 @@ const HOST = process.env.HOST || "127.0.0.1";
 const CV_SERVICE_URL = (process.env.CV_SERVICE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 // Initialize database and seed reference data
-initDB();
+const backups = createBackupManager(initDB());
 seedReferenceData();
 
 function getProviderKey(provider, envKey) {
@@ -102,6 +105,7 @@ app.use(
 app.use("/api/ai", express.json({ limit: "25mb" }));
 app.use("/api/cv/analyze", express.json({ limit: "5mb" }));
 // Eight MiB of photo bytes expand to just under eleven MiB as base64.
+app.use("/api/checklists", express.json({ limit: "24mb" }));
 app.use("/api/images", express.json({ limit: "11mb" }));
 app.use("/api/migrate", express.json({ limit: "12mb" }));
 app.use(express.json({ limit: "2mb" }));
@@ -279,6 +283,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 registerRoutes(app);
+registerBackupRoutes(app, backups);
 
 // Serve the built React UI when present (production / Electron `.app` mode).
 const distDir = pathResolve(process.env.CARDVAULT_DIST_DIR || "./dist");
@@ -305,6 +310,8 @@ export function startServer({ port = PORT, host = HOST } = {}) {
       }
       console.log(`  CV service: ${CV_SERVICE_URL}`);
       if (!keys.anthropic && !keys.openai) console.log("  AI features: disabled (no API key - set via Settings UI)");
+      backups.start(server);
+      startPortfolioObservations(server);
       resolveStart(server);
     });
   });

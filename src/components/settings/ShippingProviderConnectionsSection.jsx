@@ -25,6 +25,7 @@ const DEFAULT_SHIPPING_PROVIDER = {
     originPostalCode: "",
     shipFrom: {
       name: "",
+      phone: "",
       addressLine1: "",
       city: "",
       province: "",
@@ -168,9 +169,21 @@ function ShippingProviderConnectionsSection({ onStatusChange }) {
   };
 
   const testConnection = async (conn) => {
+    const native = conn.metadata?.labelPurchaseMode === "native";
+    if (!native && !window.confirm("Send a test request to this label endpoint? Verify the provider supports dry runs. An endpoint that ignores dry runs could charge postage.")) return;
     setTestingId(conn.id);
     try {
-      const result = await shippingProvidersAPI.test(conn.id, { country: "CA", salePrice: 100, weightOz: 3 });
+      if (native) {
+        const validation = await automationAPI.validateCanadaPost({ connectionId: conn.id });
+        setCanadaPostValidation(validation);
+        if (validation.ok) toast.success("Local address and package checks passed. Credentials remain unverified.");
+        else toast.error("Review the Canada Post validation findings.");
+        return;
+      }
+      const result = await shippingProvidersAPI.test(conn.id, { country: "CA", salePrice: 100, weightOz: 3,
+        destinationPostalCode: "K1A 0B1",
+        destination: { name: "CardVault Validation", addressLine1: "99 Bank St", city: "Ottawa", province: "ON", country: "CA" },
+      });
       setConnections((current) => current.map((entry) => (
         entry.id === conn.id ? { ...entry, authStatus: result.authStatus || "connected" } : entry
       )));
@@ -224,6 +237,8 @@ function ShippingProviderConnectionsSection({ onStatusChange }) {
   const validateCanadaPost = async () => {
     if (!primaryCanadaPostConnection) { toast.error("Canada Post provider required"); return; }
 
+    if (primaryCanadaPostConnection.metadata?.labelPurchaseMode !== "native" &&
+      !window.confirm("The configured endpoint will receive a dry-run request. Confirm it supports dry runs before proceeding.")) return;
     setValidatingCanadaPost(true);
     try {
       const result = await automationAPI.validateCanadaPost({
@@ -395,6 +410,14 @@ function ShippingProviderConnectionsSection({ onStatusChange }) {
                   <input className="inp" value={newConn.metadata.originPostalCode} onChange={(e) => updateMetadata({ originPostalCode: e.target.value })} placeholder="T2P 1J9" />
                 </label>
                 <label className="fld">
+                  <span className="text-xxs text-dim">Sender name or company</span>
+                  <input className="inp" value={newConn.metadata.shipFrom?.name || ""} onChange={(e) => updateShipFrom({ name: e.target.value })} />
+                </label>
+                <label className="fld">
+                  <span className="text-xxs text-dim">Sender phone</span>
+                  <input className="inp" type="tel" value={newConn.metadata.shipFrom?.phone || ""} onChange={(e) => updateShipFrom({ phone: e.target.value })} placeholder="10-digit number" />
+                </label>
+                <label className="fld">
                   <span className="text-xxs text-dim">Origin Address</span>
                   <input className="inp" value={newConn.metadata.shipFrom?.addressLine1 || ""} onChange={(e) => updateShipFrom({ addressLine1: e.target.value })} placeholder="Street address" />
                 </label>
@@ -404,7 +427,7 @@ function ShippingProviderConnectionsSection({ onStatusChange }) {
                 </label>
                 <label className="fld">
                   <span className="text-xxs text-dim">Origin Province</span>
-                  <input className="inp" value={newConn.metadata.shipFrom?.province || ""} onChange={(e) => updateShipFrom({ province: e.target.value })} placeholder="AB" />
+                  <input className="inp" value={newConn.metadata.shipFrom?.province || ""} onChange={(e) => updateShipFrom({ province: e.target.value.toUpperCase() })} placeholder="AB" />
                 </label>
                 <label className="fld">
                   <span className="text-xxs text-dim">Package L/W/H</span>

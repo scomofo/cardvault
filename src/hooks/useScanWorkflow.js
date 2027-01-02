@@ -1,3 +1,4 @@
+import { gradingIssue } from "../lib/intakeReview";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useToast } from "../components/Toast";
 import { useData } from "../lib/DataContext";
@@ -8,19 +9,15 @@ import { identifyFromPhotos } from "../lib/identifyFromPhotos";
 import { aiPrice, aiVisualSearch } from "../lib/ai";
 import { useAutoIdentify } from "./useAutoIdentify";
 import { applyScanIdentity, createScanIdentifier } from "./scanIdentification";
-import { identificationAPI, imagesAPI, itemsAPI, listingsAPI, marketplacesAPI, settingsAPI } from "../lib/api";
+import { identificationAPI, imagesAPI, itemsAPI, listingsAPI, marketplacesAPI } from "../lib/api";
 import { analyzeCentering, checkCvHealth } from "../lib/cvApi";
-import {
-  applyChannelToListing,
-  getPublishTarget,
-  publishScanListing,
-  summarizePublishOutcome,
-} from "../lib/scanPublish";
+import { getPublishTarget, saveScanDraft } from "../lib/scanPublish";
+import { buildDraftContent } from "../lib/listingContent";
 import { findLikelyDuplicate } from "../lib/duplicateDetection";
 import { catalogCardToItemPatch, describeCatalogCard } from "../lib/identificationDisplay";
 import { computeDHash } from "../lib/phash";
-import { loadData, saveData, saveImage, compressImage } from "../lib/storage";
-import { condOf, fmtShort, uid } from "../lib/utils";
+import { saveImage, compressImage } from "../lib/storage";
+import { fmtShort, uid } from "../lib/utils";
 
 const MIN_CAPTURE_SHORT_EDGE = 600;
 const CV_DETECTION_THRESHOLD = 0.6;
@@ -35,11 +32,12 @@ function readImageDimensions(dataUrl) {
 }
 
 function buildSavedCard({ id, card, frontImgId, backImgId, frontImgPhash, gradingData, cvResult, priceEst, priceHistory }) {
+  const costBasisKnown = String(card.costBasis ?? "").trim() !== "" && Number.isFinite(Number(card.costBasis));
   return {
-    id, ...card,
-    costBasis: parseFloat(card.costBasis) || 0,
+    ...card, id, costBasis: Number(card.costBasis) || 0, costBasisKnown,
+    conditionKnown: Boolean(card.condition),
     frontImgId, backImgId, frontImgPhash: frontImgPhash || null,
-    priceEstimate: priceEst, priceHistory,
+    priceEstimate: { ...priceEst, costBasisKnown }, priceHistory,
     binder: card.binder || "", status: card.status || "inventory", listedOn: card.listedOn || [],
     ...(gradingData ? {
       centering: gradingData.centering, corners: gradingData.corners,
@@ -66,9 +64,9 @@ function buildListingRecord({ card, entry, listing }) {
   };
 }
 
-export function useScanWorkflow() {
+export function useScanWorkflow(onNavigate) {
   const toast = useToast();
-  const { catalog, setCatalog, setListings, useServer } = useData();
+  const { catalog, setCatalog, setListings, useServer, hydrateCollections, flushSync } = useData();
   const [step, setStep] = useState(0);
   const { enabled, provider, available, anthropicAvailable } = useAutoIdentify();
   const autoProvider = enabled ? provider : null;
@@ -85,7 +83,7 @@ export function useScanWorkflow() {
   const manualRequest = useRef(null);
   const [frontImg, setFrontImg] = useState(null);
   const [backImg, setBackImg] = useState(null);
-  const [card, setCard] = useState({ ...EMPTY_CARD });
+  const [card, setCard] = useState({ ...EMPTY_CARD, condition: "" });
   const [searchQ, setSearchQ] = useState("");
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -98,7 +96,6 @@ export function useScanWorkflow() {
   const [gradingData, setGradingData] = useState(null);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [ebayConnected, setEbayConnected] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState(null);
   const [cvOnline, setCvOnline] = useState(false);
   const scanItemRef = useRef(null);
@@ -136,12 +133,7 @@ export function useScanWorkflow() {
   }, [provider, enabled, available]);
 
   useEffect(() => { checkCvHealth().then(setCvOnline); }, []);
-  useEffect(() => {
-    settingsAPI.ebayStatus()
-      .then((status) => setEbayConnected(Boolean(status?.connected)))
-      .catch(() => setEbayConnected(false));
-  }, []);
-  const publishTarget = getPublishTarget(listing.platform, { useServer, ebayConnected });
+  const publishTarget = getPublishTarget(listing.platform, { useServer });
 
   async function processCapturedImage(dataUrl, side, isCurrent) {
     if (!dataUrl) return null;
@@ -353,6 +345,13 @@ export function useScanWorkflow() {
 
   async function saveCard() {
     if (savingRef.current) return null;
+    if (!card.name.trim()) { toast.error("Add the card name before saving."); return null; }
+    const issue = gradingIssue(card);
+    if (issue) { toast.error(issue); return null; }
+    if (card.costBasis !== "" && (!Number.isFinite(Number(card.costBasis)) || Number(card.costBasis) < 0 || Number(card.costBasis) > 1000000)) {
+      toast.error("Enter a non-negative cost or leave it blank for unknown.");
+      return null;
+    }
     savingRef.current = true;
     setSaving(true);
     try {
@@ -377,10 +376,13 @@ export function useScanWorkflow() {
         if (useServer) await imagesAPI.upload(backImgId, compressedBack);
       }
       let entry = buildSavedCard({ id, card, frontImgId, backImgId, frontImgPhash, gradingData, cvResult, priceEst, priceHistory });
-      if (useServer) entry = { ...entry, ...await itemsAPI.create(entry) };
-      const current = loadData("catalog", catalog);
-      if (!saveData("catalog", [entry, ...current.filter((item) => item.id !== id)])) throw new Error("Local storage is full. Your scan is still open; retry after freeing space.");
-      setCatalog((previous) => [entry, ...previous.filter((item) => item.id !== id)]);
+      if (useServer) {
+        entry = { ...entry, ...await itemsAPI.create(entry) };
+        hydrateCollections({ catalog: [entry] }, { merge: true });
+      } else {
+        setCatalog((previous) => [entry, ...previous.filter((item) => item.id !== id)]);
+        if ((await flushSync()).storageError) throw new Error("Could not store this scan. Free space and retry.");
+      }
       toast.success(`Saved: ${card.name || "Card"}`);
 
       // The item exists before identification; learning cannot delay the save.
@@ -423,7 +425,7 @@ export function useScanWorkflow() {
     editedFields.current.clear();
     frontCaptureRef.current += 1;
     backCaptureRef.current += 1;
-    setStep(0); setFrontImg(null); setBackImg(null); setCard({ ...EMPTY_CARD });
+    setStep(0); setFrontImg(null); setBackImg(null); setCard({ ...EMPTY_CARD, condition: "" });
     setSearchQ(""); setResults([]); setPriceEst({ low: "", mid: "", high: "" });
     setPriceHistory([]); setListing({ ...EMPTY_LISTING }); setStatus("");
     setShowGrading(false); setGradingData(null); setCvResult(null); setCvAnalyzing(false);
@@ -441,11 +443,12 @@ export function useScanWorkflow() {
   }
 
   function prepareListing() {
-    const condition = condOf(card.condition);
+    if (!card.name.trim()) { toast.error("Add the card name before creating a draft."); return; }
+    const issue = gradingIssue(card);
+    if (issue) { toast.error(issue); return; }
+    const content = buildDraftContent(card);
     setListing((previous) => ({
-      ...previous,
-      title: [card.name, card.set, card.number && `#${card.number}`, `[${condition.s}]`].filter(Boolean).join(" "),
-      description: [card.name, card.set && `Set: ${card.set}`, card.rarity && `Rarity: ${card.rarity}`, `Condition: ${condition.l}`, "Ships from Canada. See listing shipping details."].filter(Boolean).join("\n"),
+      ...previous, title: content.listingTitle, description: content.listingDescription,
       price: priceEst.mid || "",
     }));
     setStep(3);
@@ -453,7 +456,15 @@ export function useScanWorkflow() {
 
   async function saveAndList() {
     if (listingSubmissionRef.current) return;
-    if (!Number.isFinite(Number(listing.price)) || Number(listing.price) <= 0) {
+    if (!listing.title?.trim() || !listing.description?.trim()) {
+      toast.error("Add a title and description before saving the draft.");
+      return;
+    }
+    if (!Number.isFinite(Number(listing.shipping)) || Number(listing.shipping) < 0 || String(listing.shipping).trim() === "") {
+      toast.error("Enter what the buyer pays for shipping. Use zero for free shipping.");
+      return;
+    }
+    if (!Number.isFinite(Number(listing.price)) || Number(listing.price) < 0.01) {
       toast.error("Enter a positive listing price. Your scan has not been cleared.");
       return;
     }
@@ -464,26 +475,21 @@ export function useScanWorkflow() {
       const listingRecord = buildListingRecord({ card, entry, listing });
       if (listingDraftRef.current) listingRecord.id = listingDraftRef.current;
       listingDraftRef.current = listingRecord.id;
-      const target = publishTarget;
-      setListings((previous) => [listingRecord, ...previous.filter((item) => item.id !== listingRecord.id)]);
-      if (target) {
-        setPublishing(true);
-        const channel = await publishScanListing({ itemsAPI, listingsAPI, marketplacesAPI, item: entry, listingRecord, marketplace: target.marketplace });
-        const updated = applyChannelToListing(listingRecord, channel);
-        setListings((previous) => previous.map((item) => item.id === listingRecord.id ? updated : item));
-        if (updated.status === "active") {
-          setCatalog((previous) => previous.map((item) => item.id === entry.id ? { ...item, status: "listed", listedOn: [...new Set([...(item.listedOn || []), listing.platform])] } : item));
-        }
-        const summary = summarizePublishOutcome(channel, { marketplace: target.marketplace, label: target.label, listingId: listingRecord.id });
+      setPublishing(true);
+      if (useServer) {
+        const summary = await saveScanDraft({
+          listing: listingRecord, listingsAPI, marketplacesAPI, navigate: onNavigate,
+          hydrate: (record) => hydrateCollections({ listings: [record] }, { merge: true }),
+        });
         (toast[summary.type] || toast.info)(summary.message);
       } else {
-        if (useServer) await listingsAPI.create(listingRecord);
-        toast.info("Draft saved — nothing has been published. Publish from Sales after connecting the marketplace.");
+        setListings((previous) => [listingRecord, ...previous.filter((item) => item.id !== listingRecord.id)]);
+        if ((await flushSync()).storageError) throw new Error("Could not store this draft. Free space and retry.");
+        toast.info("Draft saved on this device. Reconnect and open Sales to review.");
       }
       reset();
     } catch (error) {
-      setListings((previous) => previous.map((item) => item.id === listingDraftRef.current ? { ...item, publishStatus: "needs_review", publishError: error.message } : item));
-      toast.error(`Draft retained — ${error.message}. Check marketplace status before retrying a timed-out publish.`);
+      toast.error(`Could not finish saving the draft. ${error.message} Your scan is still open for retry.`);
     } finally { listingSubmissionRef.current = false; setPublishing(false); }
   }
 

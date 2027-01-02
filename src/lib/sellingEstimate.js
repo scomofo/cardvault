@@ -8,13 +8,14 @@ export function estimateSellingProceeds({ price, feeRate, shippingCost = 0, buye
 }
 
 /** A draft preview that stays honest about the postage cost not yet being known. */
-export function estimateDraftOutcome({ price, buyerShipping = 0, feeRate, costBasis = 0 }) {
+export function estimateDraftOutcome({ price, buyerShipping = 0, feeRate, costBasis = 0, costKnown }) {
   const proceedsBeforePostage = estimateSellingProceeds({ price, feeRate, buyerShipping });
   const acquisitionCost = Number(costBasis);
   if (proceedsBeforePostage === null || !Number.isFinite(acquisitionCost) || acquisitionCost < 0) return null;
+  const hasCostBasis = Boolean(costKnown ?? (acquisitionCost > 0));
   return {
     proceedsBeforePostage,
-    profitBeforePostage: Math.round((proceedsBeforePostage - acquisitionCost) * 100) / 100,
-    hasCostBasis: acquisitionCost > 0,
+    profitBeforePostage: hasCostBasis ? Math.round((proceedsBeforePostage - acquisitionCost) * 100) / 100 : null,
+    hasCostBasis,
   };
 }

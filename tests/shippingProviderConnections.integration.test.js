@@ -268,6 +268,7 @@ test("shipping provider connection test applies Canada Post defaults and diagnos
         originPostalCode: "T2P 1J9",
         shipFrom: {
           name: "CardVault",
+          phone: "4035550123",
           addressLine1: "1 Arena Way",
           city: "Calgary",
           province: "AB",
@@ -293,7 +294,8 @@ test("shipping provider connection test applies Canada Post defaults and diagnos
 
   const testResult = await requestJson(baseUrl, `/api/shipping-provider-connections/${createResult.payload.id}/test`, {
     method: "POST",
-    body: { country: "CA", salePrice: 100, weightOz: 3, destinationPostalCode: "K1A 0B1" },
+    body: { country: "CA", salePrice: 100, weightOz: 3, destinationPostalCode: "K1A 0B1",
+      destination: { name: "Test Recipient", addressLine1: "80 Wellington St", city: "Ottawa", province: "ON" } },
   });
 
   assert.equal(testResult.response.status, 200);

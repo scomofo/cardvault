@@ -13,7 +13,7 @@ import { checkedEbayPublishRequest, formatCheckedAmount, freshEbayCheck } from "
 import "../styles/seller.css";
 
 export default function DraftReview({ listing, card = {}, onClose }) {
-  const { catalog, listings, setCatalog, setListings, useServer, hydrateCollections } = useData();
+  const { setCatalog, setListings, useServer, hydrateCollections, flushSync } = useData();
   const key = `draft_review_${listing.id}`;
   const [form, setForm] = useState(() => loadData(key, { ...draftReviewValues(listing, card), frontImgId: card.frontImgId || null, backImgId: card.backImgId || null }));
   const [photos, setPhotos] = useState({});
@@ -27,8 +27,6 @@ export default function DraftReview({ listing, card = {}, onClose }) {
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const mounted = useRef(true);
-  const latest = useRef({ catalog, listings });
-  latest.current = { catalog, listings };
   const { frontImgId, backImgId } = form;
   const issues = draftContentIssues(form, { ...card, condition: form.condition });
   const photosAvailable = Boolean(photos.front && photos.back);
@@ -110,13 +108,11 @@ export default function DraftReview({ listing, card = {}, onClose }) {
         saved = { listing: { ...listing, listingTitle: form.listingTitle.trim(), listingDescription: form.listingDescription.trim(), startPrice: Number(form.startPrice), shipping: Number(form.shipping) }, item: { ...card, condition: form.condition, frontImgId: form.frontImgId, backImgId: form.backImgId } };
       }
       if (!mounted.current) return;
-      const nextCatalog = latest.current.catalog.map((entry) => entry.id === saved.item.id ? saved.item : entry);
-      const nextListings = latest.current.listings.map((entry) => entry.id === saved.listing.id ? saved.listing : entry);
-      if (!saveData("catalog", nextCatalog) || !saveData("listings", nextListings)) throw new Error(useServer ? "Saved to the server, but this device could not save a copy. Free storage before publishing." : "Could not save the draft on this device. Free storage and retry.");
       if (useServer) hydrateCollections({ catalog: [saved.item], listings: [saved.listing] }, { merge: true });
       else {
         setCatalog((previous) => previous.map((entry) => entry.id === saved.item.id ? saved.item : entry));
         setListings((previous) => previous.map((entry) => entry.id === saved.listing.id ? saved.listing : entry));
+        if ((await flushSync()).storageError) throw new Error("Could not queue these edits. Free storage and retry.");
       }
       if (!mounted.current) return;
       setMessage("Draft changes saved.");

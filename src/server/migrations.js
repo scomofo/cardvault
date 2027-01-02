@@ -34,6 +34,38 @@ export function runMigrations(db) {
   addColumnIfMissing("user_items", "grading_candidate", "INTEGER DEFAULT 0");
   addColumnIfMissing("user_items", "grading_decision", "TEXT");
 
+  for (const field of ["grade", "grading_company", "cert_number", "serial_number"]) {
+    addColumnIfMissing("user_items", field, "TEXT");
+  }
+  addColumnIfMissing("user_items", "cost_basis_known", "INTEGER");
+  addColumnIfMissing("user_items", "condition_known", "INTEGER");
+  db.exec(`CREATE TABLE IF NOT EXISTS portfolio_observations (
+    day TEXT PRIMARY KEY, value_cents INTEGER NOT NULL,
+    owned INTEGER NOT NULL, priced INTEGER NOT NULL
+  )`);
+
+  addColumnIfMissing("price_snapshots", "superseded", "INTEGER DEFAULT 0");
+  const identity = ["name", "player_name", "card_set", "card_number", "year", "team", "manufacturer", "sport",
+    "type", "grade", "grading_company", "parallel", "rarity", "serial_number", "condition", "condition_known"];
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS invalidate_changed_prices AFTER UPDATE ON user_items
+      WHEN ${identity.map((key) => `NEW.${key} IS NOT OLD.${key}`).join(" OR ")}
+      BEGIN UPDATE price_snapshots SET superseded=1 WHERE item_id=NEW.id; END;
+    CREATE VIEW IF NOT EXISTS current_price_references AS
+      SELECT * FROM price_snapshots WHERE superseded=0 AND source != 'sportscardspro-simulated'
+        AND datetime(observed_at) <= datetime('now')
+        AND CASE WHEN source IN ('sportscardspro','ebay-browse-active') THEN
+          CASE WHEN json_valid(raw_payload) THEN json_extract(raw_payload,'$.currency')='CAD'
+            AND (source='ebay-browse-active' OR json_extract(raw_payload,'$.evidence')='matched_sales')
+          ELSE 0 END ELSE 1 END;
+    CREATE VIEW IF NOT EXISTS comparable_snapshots AS
+      SELECT * FROM current_price_references WHERE source != 'ebay-browse-active'
+        AND last_comp_price_cents > 0 AND sample_size>=2;
+    CREATE VIEW IF NOT EXISTS supported_prices AS
+      SELECT pr.* FROM pricing_recommendations pr
+      WHERE pr.snapshot_id IS NULL OR EXISTS (SELECT 1 FROM comparable_snapshots ps WHERE ps.id=pr.snapshot_id);
+  `);
+
   // Existing grading fields
   addColumnIfMissing("user_items", "centering", "INTEGER");
   addColumnIfMissing("user_items", "corners", "INTEGER");

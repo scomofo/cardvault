@@ -1,3 +1,5 @@
+import { restoreSettlement } from "../services/marketplaces/restoreSettlement.js";
+import { resetCollection } from "../services/resetCollection.js";
 import { get, run, runInImmediateTransaction } from "../database.js";
 import { json } from "../mappers/recordMappers.js";
 import { validateMigrationPayload } from "../validation/writeValidators.js";
@@ -9,6 +11,13 @@ function firstDefined(...values) {
 }
 
 export function registerMigrationRoutes(app) {
+  app.post("/api/migrate/reset", requireProtectedConfigWrite, (req, res) => {
+    try {
+      resetCollection(req.body);
+      res.json({ cleared: true });
+    } catch (error) { res.status(409).json({ error: error.message }); }
+  });
+
   app.post("/api/migrate", requireProtectedConfigWrite, validateMigrationPayload, (req, res) => {
     try {
       const data = req.body;
@@ -85,7 +94,7 @@ export function registerMigrationRoutes(app) {
               firstDefined(item.averageCompPrice, item.average_comp_price, 0),
               firstDefined(item.psa9Price, item.psa9_price, 0),
               firstDefined(item.psa10Price, item.psa10_price, 0),
-              firstDefined(item.profitRealized, item.profit_realized, 0),
+              item.profitRealized ?? item.profit_realized ?? null,
               firstDefined(item.soldAt, item.sold_at),
               item.notes,
               firstDefined(item.centering),
@@ -104,6 +113,10 @@ export function registerMigrationRoutes(app) {
               firstDefined(item.ebayCentering, item.ebay_centering),
               firstDefined(item.ebayCornerSharpness, item.ebay_corner_sharpness),
               firstDefined(item.ebayEdgeChipping, item.ebay_edge_chipping),
+              item.grade, firstDefined(item.gradingCompany, item.grading_company),
+              firstDefined(item.serialNumber, item.serial_number), firstDefined(item.certNumber, item.cert_number),
+              firstDefined(item.costBasisKnown, item.cost_basis_known) == null ? null : Number(item.costBasisKnown ?? item.cost_basis_known),
+              firstDefined(item.conditionKnown, item.condition_known) == null ? null : Number(item.conditionKnown ?? item.condition_known),
               firstDefined(item.createdAt, item.created_at),
               firstDefined(item.updatedAt, item.updated_at),
             ];
@@ -120,7 +133,8 @@ export function registerMigrationRoutes(app) {
                notes, centering, corners, edges, surface, projected_grade,
                grading_candidate, grading_decision, vault_status, condition_report, cv_centering_lr,
                cv_centering_tb, cv_centering_score, cv_processed, ebay_centering,
-               ebay_corner_sharpness, ebay_edge_chipping, created_at, updated_at)
+               ebay_corner_sharpness, ebay_edge_chipping, grade, grading_company, serial_number, cert_number,
+               cost_basis_known, condition_known, created_at, updated_at)
                VALUES (${placeholders})`,
               values,
             );
@@ -143,7 +157,7 @@ export function registerMigrationRoutes(app) {
               firstDefined(sale.cardName, sale.card_name),
               firstDefined(sale.cardSet, sale.card_set),
               firstDefined(sale.salePrice, sale.sale_price),
-              firstDefined(sale.costBasis, sale.cost_basis, 0),
+              sale.costBasis ?? sale.cost_basis ?? null,
               sale.platform,
               firstDefined(sale.buyerHandle, sale.buyer_handle),
               firstDefined(sale.fees, 0),
@@ -151,8 +165,8 @@ export function registerMigrationRoutes(app) {
               firstDefined(sale.packagingCost, sale.packaging_cost, 0),
               firstDefined(sale.gradingCost, sale.grading_cost, 0),
               firstDefined(sale.taxCollected, sale.tax_collected, 0),
-              firstDefined(sale.payoutAmount, sale.payout_amount, 0),
-              firstDefined(sale.netProfit, sale.net_profit, 0),
+              sale.payoutAmount ?? sale.payout_amount ?? null,
+              sale.netProfit ?? sale.net_profit ?? null,
               firstDefined(sale.trackingNumber, sale.tracking_number),
               firstDefined(sale.listingId, sale.listing_id),
               sale.date,
@@ -335,6 +349,7 @@ export function registerMigrationRoutes(app) {
                   [order.id, linkedSaleId],
                 );
               }
+              if (strict) restoreSettlement(order);
               imported.orders++;
             } catch (error) {
               errors.push({ table: "orders", id: order.id, error: error.message });

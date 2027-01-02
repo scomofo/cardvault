@@ -191,11 +191,12 @@ export class EbayAdapter extends MarketplaceAdapter {
     const itemId = listing.external_listing_id || listing.externalListingId;
     if (!this.isConnected()) {
       if (itemId && itemId !== this.buildExternalId(listing.id)) throw new Error("Reconnect eBay to refresh order status.");
-      return super.sync(listing);
+      return { marketplace: "ebay", noMatchingOrder: true, externalListingId: itemId || null,
+        status: listing.channel_status || "draft", payload: {}, syncedAt: new Date().toISOString() };
     }
 
-    if (!itemId) {
-      return { marketplace: this.marketplace, externalListingId: null,
+    if (!itemId || itemId === this.buildExternalId(listing.id)) {
+      return { marketplace: this.marketplace, noMatchingOrder: true, externalListingId: null,
         status: listing.channel_status || listing.channelStatus || "draft", payload: listing };
     }
 

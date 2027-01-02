@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { knownCost } from "../lib/valuation";
 import DraftReview from "./DraftReview";
 import { PLATFORMS, PLATFORM_FEES } from "../lib/constants";
 import { isStubChannel, listingLifecycle } from "../lib/scanPublish";
@@ -12,7 +13,8 @@ export default function ActiveListingCard({ listing: l, catalog, busyListingId, 
   const isSelling = sellingId === l.id;
   const isRepricing = repricingId === l.id;
   const feeRate = getFeeRate(l.platform);
-  const previewNet = sellPrice ? (parseFloat(sellPrice) - (parseFloat(catalog.find((c) => c.id === l.cardId)?.costBasis) || 0) - Math.round(parseFloat(sellPrice) * feeRate * 100) / 100 - (l.shipping || 0)) : null;
+  const basis = knownCost(catalog.find((c) => c.id === l.cardId) || {});
+  const previewNet = sellPrice && basis != null ? (parseFloat(sellPrice) - (basis) - Math.round(parseFloat(sellPrice) * feeRate * 100) / 100 - (l.shipping || 0)) : null;
   // A stub publish (marketplace wasn't connected) must not lock the Publish
   // button — the user needs to re-publish for real after connecting.
   const isStubPublish = isStubChannel(l, { marketplace: l.platform, listingId: l.id });
@@ -75,9 +77,9 @@ export default function ActiveListingCard({ listing: l, catalog, busyListingId, 
                       <button className="btn btn-ghost btn-sm" disabled={busyListingId === l.id} onClick={() => onCrosspost(l.id)}>
                         Crosspost
                       </button>
-                      <button className="btn btn-primary btn-sm" onClick={() => onStartSell(l.id)}>
+                      {lifecycle === "draft" ? <button className="btn btn-primary btn-sm" onClick={() => onStartSell(l.id)}>
                         <IconCheck size={12} /> Sold
-                      </button>
+                      </button> : <span className="text-xs text-dim">Sync sales or end the listing before recording a separate sale.</span>}
                       <button className="btn btn-ghost btn-sm" onClick={() => onStartReprice(l.id)}>
                         Reprice
                       </button>
@@ -102,6 +104,7 @@ export default function ActiveListingCard({ listing: l, catalog, busyListingId, 
                         <input className="inp" placeholder="CP123456789CA" maxLength={120} value={sellTracking} onChange={(e) => setSellTracking(e.target.value)} />
                       </label>
                     </div>
+                    {sellPrice && basis == null && <p className="text-xs text-dim">Add acquisition cost to calculate profit.</p>}
                     {previewNet != null && (
                       <div className="flex justify-between items-center mt-8 text-xs">
                         <span className="text-dim">
@@ -113,7 +116,7 @@ export default function ActiveListingCard({ listing: l, catalog, busyListingId, 
                         </span>
                       </div>
                     )}
-                    {previewNet != null && previewNet < 0 && <ProfitWarning price={parseFloat(sellPrice)} costBasis={parseFloat(catalog.find((c) => c.id === l.cardId)?.costBasis) || 0} feeRate={feeRate} shipping={l.shipping || 0} />}
+                    {previewNet != null && previewNet < 0 && <ProfitWarning price={parseFloat(sellPrice)} costBasis={basis} feeRate={feeRate} shipping={l.shipping || 0} />}
                     <div className="flex gap-8 mt-8">
                       <button className="btn btn-success btn-sm flex-1" disabled={busyListingId === l.id} onClick={() => onSell(l.id, sellPrice, sellTracking)}>
                         {busyListingId === l.id ? <Spinner size={12} /> : <IconCheck size={12} />} Confirm Sale
@@ -132,7 +135,7 @@ export default function ActiveListingCard({ listing: l, catalog, busyListingId, 
                       <span className="text-xs">&rarr;</span>
                       <input className="inp fw-700" type="number" step="0.01" value={repriceVal} onChange={(e) => setRepriceVal(e.target.value)} autoFocus style={{ maxWidth: 120 }} />
                       <button className="btn btn-primary btn-sm" onClick={() => onReprice(l.id)}>Update</button>
-                      <ProfitWarning price={parseFloat(repriceVal)} costBasis={parseFloat(catalog.find((c) => c.id === l.cardId)?.costBasis) || 0} feeRate={feeRate} shipping={l.shipping || 0} />
+                      <ProfitWarning price={parseFloat(repriceVal)} costBasis={basis} feeRate={feeRate} shipping={l.shipping || 0} />
                       <button className="btn btn-ghost btn-sm" onClick={onCancelReprice}>Cancel</button>
                     </div>
                   </div>

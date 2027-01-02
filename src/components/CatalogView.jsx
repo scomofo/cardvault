@@ -1,19 +1,26 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, useDeferredValue } from "react";
 import { useToast } from "./Toast";
 import { useData } from "../lib/DataContext";
 import { condOf, fmtShort, download } from "../lib/utils";
-import { imagesAPI } from "../lib/api";
+import { imagesAPI, itemsAPI } from "../lib/api";
 import { loadCardPhoto } from "../lib/collectionPhotos";
 import { loadImage, deleteImage, loadString, saveString } from "../lib/storage";
 import { cardEstimate, catalogStatus, catalogReturnFocusId, filterCatalog, summarizeCatalog } from "../lib/catalogState";
-import { genCSV, genEbayCSV, genInsurancePDF } from "../lib/exports";
+import { genCSV, genInsurancePDF } from "../lib/exports";
 import { IconSearch, IconDownload, IconChevron, IconCamera, IconCopy, IconGrid, IconList, IconX } from "./Icons";
 import CardDetail from "./CardDetail";
 import CsvImport from "./CsvImport";
 
+import { BulkMove } from "./CollectionEditor";
+import { duplicateIds } from "../lib/collectionEditor";
+import PortfolioHistory from "./PortfolioHistory";
+import EbayExport from "./EbayExport";
+
+const PAGE = 48;
+const binderNames = new Intl.Collator(undefined, { numeric: true });
 export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   const toast = useToast();
-  const { catalog, setCatalog, sales, setSales, listings, setListings, userName, shipFrom, useServer } = useData();
+  const { catalog, setCatalog, sales, setSales, listings, setListings, userName, useServer, hydrateCollections, flushSync } = useData();
   const [layout, setLayout] = useState(() => loadString("catalog_layout") === "grid" ? "grid" : "list");
   const [detailId, setDetailId] = useState(null);
   const [detailFrontImg, setDetailFrontImg] = useState(null);
@@ -22,6 +29,12 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   const [statusF, setStatusF] = useState("all");
   const [sortBy, setSortBy] = useState("date_desc");
   const [catSearch, setCatSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [moving, setMoving] = useState(false);
+  const [selected, select] = useState(new Set());
+  const [exportOpen, setExportOpen] = useState(false);
+  const [copies, setCopies] = useState(false);
+  const query = useDeferredValue(catSearch);
   const [thumbs, setThumbs] = useState({});
   const thumbAttempted = useRef(new Set());
   const photoApi = useServer ? imagesAPI : null;
@@ -44,12 +57,27 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   }, [focus, catalog, onFocusConsumed]);
 
   const binders = useMemo(() => [...new Set(catalog.map((c) => c.binder).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [catalog]);
-  const filtered = useMemo(() => filterCatalog(catalog, {
-    binder: binderF, status: statusF, search: catSearch, sort: sortBy,
-  }), [catalog, binderF, statusF, sortBy, catSearch]);
+    .sort(binderNames.compare), [catalog]);
+  const duplicates = useMemo(() => copies ? duplicateIds(catalog) : null, [catalog, copies]);
+  const filtered = useMemo(() => filterCatalog(duplicates ? catalog.filter((card) => duplicates.has(card.id)) : catalog, {
+    binder: binderF, status: statusF, search: query, sort: sortBy,
+  }), [catalog, duplicates, binderF, statusF, sortBy, query]);
+  const last = Math.max(0, Math.ceil(filtered.length / PAGE) - 1);
+  const current = Math.min(page, last);
+  const visible = useMemo(() => filtered.slice(current * PAGE, current * PAGE + PAGE), [filtered, current]);
+  useEffect(() => { setPage(0); }, [binderF, statusF, sortBy, query, copies]);
+  const pageControls = last > 0 && <div className="collection-pager">
+    <button type="button" className="btn btn-ghost btn-sm" disabled={!current} onClick={() => setPage(current - 1)}>Previous</button>
+    <label>Page <input className="inp" type="number" key={current} min="1" max={last + 1} defaultValue={current + 1}
+      onBlur={(e) => {
+        const next = e.target.valueAsNumber - 1;
+        if (Number.isInteger(next) && next >= 0 && next <= last) setPage(next);
+        else e.target.value = current + 1;
+      }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /> of {last + 1}</label>
+    <button type="button" className="btn btn-ghost btn-sm" disabled={current >= last} onClick={() => setPage(current + 1)}>Next</button>
+  </div>;
   const summary = useMemo(() => summarizeCatalog(catalog), [catalog]);
-  const hasFilters = Boolean(binderF || statusF !== "all" || catSearch.trim());
+  const hasFilters = Boolean(copies || binderF || statusF !== "all" || catSearch.trim());
 
   useEffect(() => {
     if (!detailId && returnFocusOrigin.current) {
@@ -64,11 +92,15 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
     if (detailId) return;
     let active = true;
     const attempted = thumbAttempted.current;
+    const keep = new Set(visible.map((row) => row.frontImgId).filter(Boolean));
+    for (const id of attempted) if (!keep.has(id)) attempted.delete(id);
+    setThumbs((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => keep.has(id))));
     const load = (id) => {
       if (!id || attempted.has(id)) return;
       attempted.add(id);
       loadCardPhoto(id, loadImage, photoApi)
         .then((img) => {
+          if (!active) { attempted.delete(id); return; }
           if (!img) { attempted.delete(id); return; }
           setThumbs((previous) => ({ ...previous, [id]: img }));
         })
@@ -84,14 +116,14 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
           load(entry.target.dataset.photoId);
         }
       }, { rootMargin: "240px" });
-    for (const card of filtered) {
+    for (const card of visible) {
       if (!card.frontImgId) continue;
       const node = cardButtons.current.get(card.id);
       if (observer && node) observer.observe(node);
       else load(card.frontImgId);
     }
-    return () => { active = false; observer?.disconnect(); };
-  }, [filtered, photoApi, detailId, layout]);
+    return () => { active = false; attempted.clear(); observer?.disconnect(); };
+  }, [visible, photoApi, detailId, layout]);
 
   const frontImgId = detail?.frontImgId;
   const backImgId = detail?.backImgId;
@@ -106,23 +138,41 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
   const handleDetailBack = async (deleteId) => {
     if (deleteId) {
       const d = catalog.find((c) => c.id === deleteId);
-      if (d?.frontImgId) await deleteImage(d.frontImgId).catch(() => {});
-      if (d?.backImgId) await deleteImage(d.backImgId).catch(() => {});
-      setCatalog((p) => p.filter((c) => c.id !== deleteId));
-      toast.info("Card deleted");
+      if (useServer) {
+        try {
+          if ((await flushSync()).pendingCount) throw new Error("Finish syncing before deleting this copy.");
+          await itemsAPI.delete(deleteId);
+          hydrateCollections({ catalog: catalog.filter((c) => c.id !== deleteId) });
+          toast.info("Card deleted");
+        } catch (error) { toast.error(error.message); return; }
+      } else {
+        setCatalog((previous) => previous.filter((c) => c.id !== deleteId));
+        const status = await flushSync();
+        if (status.storageError) toast.error("Unable to save the deletion. Check device storage.");
+        else toast.info("Removed on this device. Reconnect to sync.");
+      }
+      // An offline deletion can still conflict on replay. Keep the local photos
+      // until confirmed, and never remove a photo referenced by another card.
+      if (useServer) {
+        for (const image of [d?.frontImgId, d?.backImgId]) {
+          if (image && !catalog.some((c) => c.id !== deleteId && [c.frontImgId, c.backImgId].includes(image))) {
+            await deleteImage(image).catch(() => {});
+          }
+        }
+      }
     }
     returnFocusOrigin.current = { id: detailId, index: detailIndex.current };
     setDetailId(null);
   };
 
   const resetFilters = () => {
-    setBinderF(""); setStatusF("all"); setCatSearch("");
+    setCopies(false); setBinderF(""); setStatusF("all"); setCatSearch("");
     searchInput.current?.focus();
   };
 
   if (detail) {
     return (
-      <CardDetail
+      <CardDetail key={detail.id}
         detail={detail}
         detailFrontImg={detailFrontImg}
         detailBackImg={detailBackImg}
@@ -179,11 +229,12 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
             </div>
           </section>
 
+          <PortfolioHistory />
           <div className="catalog-controls">
             <div className="catalog-search">
               <IconSearch size={18} aria-hidden="true" />
               <input ref={searchInput} className="inp" type="search" aria-label="Search collection"
-                placeholder="Name, set, year, team or #…" value={catSearch}
+                placeholder="Name, box, #, variant, certificate…" value={catSearch}
                 onChange={(e) => setCatSearch(e.target.value)} />
               {catSearch && <button className="btn btn-ghost btn-icon" aria-label="Clear search"
                 onClick={() => { setCatSearch(""); searchInput.current?.focus(); }}>
@@ -198,6 +249,16 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
                 </button>
               ))}
             </div>
+            <div className="collection-actions">
+              <button className="chip" onClick={() => onNavigate?.({ view: "tools", toolsTab: "sets" })}>Set checklists</button>
+              <button className={`chip ${copies ? "active" : ""}`} aria-pressed={copies} onClick={() => setCopies(!copies)}>Duplicate copies</button>
+              <button className={`chip ${moving ? "active" : ""}`} aria-pressed={moving} onClick={() => { setMoving(!moving); select(new Set()); }}>
+                {moving ? "Cancel selection" : "Bulk edit / move"}
+              </button>
+              {moving && <button className="chip" onClick={() => select(new Set(visible.filter((row) =>
+                catalogStatus(row) !== "sold").map((row) => row.id)))}>Select this page only</button>}
+            </div>
+            {moving && selected.size > 0 && <BulkMove selected={selected} onDone={() => { select(new Set()); setMoving(false); }} />}
             <div className="catalog-toolbar">
               <label className="fld">
                 <span className="catalog-label">Binder</span>
@@ -235,6 +296,7 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
             </div>
           </div>
 
+          {pageControls}
           {filtered.length === 0 ? (
             <div className="card catalog-empty">
               <IconSearch size={30} aria-hidden="true" />
@@ -244,17 +306,27 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
             </div>
           ) : (
             <ul className={`catalog-entries catalog-entries-${layout}`} aria-label="Collection cards">
-              {filtered.map((c, index) => {
+              {visible.map((c, index) => {
                 const co = condOf(c.condition);
                 const value = cardEstimate(c);
                 const status = catalogStatus(c);
                 const thumb = c.frontImgId ? thumbs[c.frontImgId] : null;
                 return (
-                  <li key={c.id}>
+                  <li key={c.id} className={moving ? "catalog-moving" : ""}>
+                    {moving && status !== "sold" && <label className="collection-select">
+                      <input type="checkbox" checked={selected.has(c.id)} aria-label={`Move ${c.name}`}
+                        onChange={() => {
+                          const next = new Set(selected);
+                          if (next.has(c.id)) next.delete(c.id);
+                          else if (next.size < 100) next.add(c.id);
+                          else { toast.info("Move up to 100 cards at a time."); return; }
+                          select(next);
+                        }} /> Select
+                    </label>}
                     <button className="catalog-entry" data-photo-id={c.frontImgId} ref={(node) => {
                       if (node) cardButtons.current.set(c.id, node);
                       else cardButtons.current.delete(c.id);
-                    }} onClick={() => { detailIndex.current = index; setDetailId(c.id); }}>
+                    }} onClick={() => { detailIndex.current = current * PAGE + index; setDetailId(c.id); }}>
                       <span className={`catalog-photo ${thumb ? "" : "catalog-photo-empty"}`} aria-hidden="true">
                         {thumb ? <img src={thumb} alt="" loading="lazy" decoding="async"
                           onError={() => setThumbs((p) => ({ ...p, [c.frontImgId]: null }))} />
@@ -262,13 +334,13 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
                       </span>
                       <span className="catalog-card-info">
                         <strong className="catalog-card-name">{c.name || "Untitled card"}</strong>
-                        <span className="catalog-card-meta">{[c.year, c.set, c.number != null && c.number !== "" && `#${c.number}`].filter(Boolean).join(" · ") || "No card details yet"}</span>
+                        <span className="catalog-card-meta">{[c.year, c.set, c.number != null && c.number !== "" && `#${c.number}`, c.parallel, c.serialNumber].filter(Boolean).join(" · ") || "No card details yet"}</span>
                         <span className="catalog-card-tags">
-                          <span className="badge" style={{ background: `${co.c}15`, color: co.c }}>{co.s}</span>
+                          <span className="badge" style={{ background: `${co.c}15`, color: co.c }}>{c.grade ? [c.gradingCompany, c.grade].join(" ") : c.conditionKnown === 0 || c.conditionKnown === false || !c.condition ? "Uninspected" : co.s}</span>
                           <span className={`badge ${status === "sold" ? "badge-grn" : status === "listed" ? "badge-acc" : "badge-dim"}`}>
                             {status === "sold" ? "Sold" : status === "listed" ? "Listed" : "In collection"}
                           </span>
-                          {c.binder && <span className="catalog-binder">{c.binder}</span>}
+                          {(c.binder || c.storageLocation) && <span className="catalog-binder">{[c.binder, c.storageLocation].filter(Boolean).join(" · ")}</span>}
                         </span>
                       </span>
                       <span className="catalog-card-price">
@@ -283,14 +355,15 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
             </ul>
           )}
 
+          {pageControls}
           <section className="card catalog-export" aria-label="Export collection">
             <div>
               <h2>Export collection</h2>
-              <p>Includes all {catalog.length} {catalog.length === 1 ? "card" : "cards"}, regardless of filters.</p>
+              <p>CSV includes all {catalog.length} cards. Insurance covers owned cards. Review individual eBay rows before export.</p>
             </div>
             <div className="catalog-export-actions">
               <button className="btn btn-ghost btn-sm" onClick={() => download(genCSV(catalog), "cardvault.csv")}><IconDownload size={14} aria-hidden="true" /> CSV</button>
-              <button className="btn btn-ghost btn-sm" onClick={() => download(genEbayCSV(catalog, shipFrom), "ebay-file-exchange.csv")}><IconDownload size={14} aria-hidden="true" /> eBay</button>
+              <button className="btn btn-ghost btn-sm" onClick={() => setExportOpen(!exportOpen)} aria-expanded={exportOpen}><IconDownload size={14} aria-hidden="true" /> Review eBay CSV</button>
               <button className="btn btn-ghost btn-sm" onClick={() => {
                 const w = window.open("", "_blank");
                 if (w) { w.document.write(genInsurancePDF(catalog, userName)); w.document.close(); setTimeout(() => w.print(), 500); }
@@ -298,7 +371,7 @@ export default function CatalogView({ onNavigate, focus, onFocusConsumed }) {
               }}><IconDownload size={14} aria-hidden="true" /> Insurance</button>
             </div>
           </section>
-
+          {exportOpen && <EbayExport />}
         </>
       )}
       <CsvImport />

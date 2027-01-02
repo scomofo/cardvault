@@ -3,6 +3,7 @@ dist/
 dist-electron/
 certs/
 *.db
+*.backups/
 .env
 .env.local
 *.log

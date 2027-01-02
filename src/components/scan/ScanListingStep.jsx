@@ -35,7 +35,7 @@ export default function ScanListingStep({
   saving,
   publishing = false,
   publishTarget = null,
-  costBasis = 0,
+  costBasis = null,
   feeRate = 0,
   comps = [],
   priceEst = {},
@@ -45,8 +45,8 @@ export default function ScanListingStep({
   const saveAndListLabel = publishTarget
     ? publishTarget.mode === "handoff"
       ? `Save + Queue for ${publishTarget.label}`
-      : `Save + Publish to ${publishTarget.label}`
-    : "Save + List";
+      : `Save & review ${publishTarget.label} draft`
+    : "Save draft";
   const [templates, setTemplates] = useState([]);
 
   useEffect(() => {
@@ -68,10 +68,11 @@ export default function ScanListingStep({
   return (
     <section className="slide-up">
       <div className="card-hero mb-12">
-        <h2 style={{ fontSize: 18, fontWeight: 800, marginBottom: 12 }}>
-          Listing
-        </h2>
+        <h2 style={{ fontSize: 18, fontWeight: 800, marginBottom: 12 }}>Listing</h2>
+        {listing.platform === "ebay" && (card.grade || card.gradingCompany || card.certNumber) &&
+          <p className="batch-warning">Graded cards can be saved as drafts. Live eBay publication currently supports raw sports cards only.</p>}
 
+        <fieldset disabled={busy} style={{ border: 0, padding: 0, minWidth: 0 }}>
         <div className="form-section">
           <div className="lbl">Platform</div>
           <div className="chip-row">
@@ -150,7 +151,7 @@ export default function ScanListingStep({
             />
           </label>
           <label className="fld">
-            <span className="lbl">Shipping $</span>
+            <span className="lbl">Buyer shipping (CAD)</span>
             <input
               className="inp"
               type="number"
@@ -182,7 +183,7 @@ export default function ScanListingStep({
 
         <div className="lbl">Canada Post Shipping</div>
         <div className="text-xs text-dim mb-6">
-          Recommended: Tracked Packet (~$13 CAD, 4-7 days)
+          Check current rates and delivery times for the buyer’s destination.
         </div>
         <div className="flex gap-6 flex-wrap">
           {SHIP_CA.map((shipping) => (
@@ -191,13 +192,14 @@ export default function ScanListingStep({
             </span>
           ))}
         </div>
+        </fieldset>
       </div>
 
       {publishTarget && (
         <div className="text-xxs text-dim mb-8" style={{ textAlign: "center" }}>
           {publishTarget.mode === "handoff"
             ? `Creates a ${publishTarget.label} handoff — review and submit it from the Sales tab`
-            : `Publishes live to ${publishTarget.label} via your connected account`}
+            : "Opens your draft in Sales for an eBay check. Only your final approval can publish it."}
         </div>
       )}
       <div className="flex gap-8">
@@ -205,7 +207,7 @@ export default function ScanListingStep({
           <IconCopy size={14} /> Copy
         </button>
         <button className="btn btn-outline btn-lg flex-1" disabled={busy} onClick={onSaveAndList}>
-          {publishing ? "Publishing…" : saveAndListLabel}
+          {publishing ? "Saving…" : saveAndListLabel}
         </button>
       </div>
       <button className="btn btn-ghost btn-lg btn-full mt-8" disabled={busy} onClick={onSaveOnly}>
@@ -214,6 +216,7 @@ export default function ScanListingStep({
       <button
         className="btn btn-ghost btn-sm btn-full mt-6"
         style={{ color: "var(--dim)" }}
+        disabled={busy}
         onClick={onNewCard}
       >
         + New Card

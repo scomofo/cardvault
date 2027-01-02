@@ -67,7 +67,7 @@ export async function automateIdentificationAndPricing(
     || pricing.recommendations[0]
     || null;
 
-  const weakComps = Number(pricing.latest?.sample_size || 0) < 2;
+  const weakComps = !preferredRecommendation || Number(pricing.latest?.sample_size || 0) < 2;
   const repricingTrigger = item.listing_status === "listed" && Number(item.last_comp_price || 0) > 0
     ? Number(item.suggested_listing_price || 0) > Number(item.last_comp_price || 0) * 1.1
     : false;
@@ -75,6 +75,7 @@ export async function automateIdentificationAndPricing(
   run(
     `UPDATE user_items
      SET listing_status = CASE
+           WHEN listing_status IN ('group_draft','listed','active','draft','sold') OR sale_status='sold' THEN listing_status
            WHEN ? = 'auto_accept_match' AND ? = 0 THEN 'ready_to_list'
            WHEN ? = 'flag_duplicate' THEN 'review'
            WHEN ? = 'requires_back_scan' THEN 'review'
@@ -111,7 +112,9 @@ export async function automateIdentificationAndPricing(
       offerFloor: preferredRecommendation ? Number((preferredRecommendation.minimum_acceptable_price_cents / 100).toFixed(2)) : 0,
       pricingConfidence: preferredRecommendation?.confidence || "low",
       repricingTrigger,
-      latestSnapshot: pricing.latest,
+      latestSnapshot: pricing.latest ?? null,
+      outcome: pricing.outcome,
+      references: pricing.comps,
     },
   };
 }

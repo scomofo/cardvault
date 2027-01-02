@@ -19,10 +19,10 @@
 | **Card identification** | Match card backs to your collection and downloaded checklists. Optionally use OpenAI or Anthropic for unmatched pairs. |
 | **AI Price Lookup** | Search-assisted price estimates; review the source evidence before listing |
 | **AI Grade Prediction** | Photo-based condition suggestions, not professional grading or authentication |
-| **Portfolio Dashboard** | Live portfolio value, P/L tracking, and collection analytics |
-| **10-Platform Sales** | Track listings, fees, and profit across eBay, TCGplayer, Mercari, and more |
-| **Batch Scanning** | Drag-and-drop bulk card photos for auto-identification |
-| **Offline-First** | Works without internet; syncs to server when available |
+| **Portfolio** | Daily CAD estimates, source evidence and gain on cards with known acquisition cost |
+| **Selling** | Reviewed eBay Canada publication, account order sync, packing, tracking and payout reconciliation |
+| **Batch scanning** | Keep unpriced cards, prepare selected drafts or reserve a group of physical copies |
+| **Device storage** | Cache large collections in IndexedDB and recover pending edits after reconnecting |
 
 ---
 
@@ -53,7 +53,7 @@ Supports error taxonomy (ERR/COR/UER), parallel tiers, serial numbering (/99, /2
 
 ### One private collection on Windows, Mac and iPhone
 
-Pick one computer to stay awake and use [the private hosting guide](docs/Private-Hosting.md). Run `npm run host` there after setup. Open the same private HTTPS address in every browser. Saved cards and uploaded photos are shared after refresh. Finish each unsaved batch on the device where you started it.
+Pick one computer to stay awake and use [the private hosting guide](docs/Private-Hosting.md). Run `npm run host` there after setup. Open the same private HTTPS address in every browser. Saved cards and uploaded photos are shared after refresh. Use **Batch → Share or resume a batch** to transfer an unfinished queue with its photos. In **Reference checklists**, choose **Share checklist** on one device and **Save to device** on the other.
 
 ### Quick Start
 
@@ -100,7 +100,7 @@ On a Windows x64 PC with Node 22 or later, run `npm ci`, then `npm run win:dev` 
 3. Rotate or crop on the computer. These changes apply to the saved video frame. Reset framing to request a full still photo if the camera offers one. The driver determines which focus, exposure, zoom and lighting controls appear.
 4. Click the preview and press **Space** for the front, flip the card and press **Space** for the back. Wait for the saved count to advance. The next card starts with the front. Choose **Review** when finished or **Disconnect** to release the camera.
 
-Each computer stores its own unfinished batches. For a hardware check on each system, verify the actual source, readable card text, orientation, front/back pairing, a second card without reopening the camera, recovery after disconnection and the saved pair after reopening Batch.
+Unshared batches stay on the original device. For a hardware check on each system, verify the actual source, readable card text, orientation, front/back pairing, a second card without reopening the camera, recovery after disconnection and the saved pair after reopening Batch.
 
 ### Identify a stack with minimal API usage
 
@@ -132,7 +132,7 @@ CardVault checks local references and up to 500 recent results for identical pho
 3. Choose **Photograph cards → Start hands-free** with a fixed camera and an empty, plain mat. Leave a contrasting margin around the card. Wait for the flip prompt, show the back, then remove the card after the save. If glare or similar artwork confuses detection, use the manual shutter. Review photos before listing.
 4. **Exceptions** brings uncertain identities, missing photos, similar copies, special editions, failed actions and potentially valuable cards together. **Check base cards together** lets you inspect and confirm straightforward matches individually in a grid. Condition remains a separate inspection.
 5. Enter postage, packaging, buyer shipping and asking prices. The adjustable C$5 target is the amount you aim to keep on a single after those costs and marketplace fees. It is a sorting preference. The separate C$50 value threshold flags cards for closer review. A card's own minimum proceeds can block its draft.
-6. **Selling plan** suggests player, team or bulk groups for low returns. Comparable base copies can share a quantity suggestion after separate review. Hold a group to keep the cards out of individual drafts. You can export each group's CSV or release it. Grouping preserves each copy and its photos. Combined listings require separate creation.
+6. **Selling plan** suggests player, team or bulk groups for low returns. Comparable base copies can share a quantity suggestion after separate review. Save a group draft to reserve the copies. Use **Group drafts** to review cards, export the draft, record a paid lot or partial quantity, or release the reservation. Publish and manage external group listings separately.
 7. After a sale, use the **Picking list** on Home or in Sales to pull paid, unshipped cards by location. The printed list keeps order references. Checking a row never marks an order shipped.
 
 ### Check batch performance
@@ -206,8 +206,8 @@ mkcert -key-file certs/cardvault-key.pem -cert-file certs/cardvault-cert.pem loc
 
 ### All Features
 
-**Sell your collection** is the default home screen. Start with **Scan a batch**
-or **Upload photos / add cards**, then open **Prepare cards** to select inventory,
+Home shows your estimated collection value and outstanding orders. Start with **Scan a batch**
+or **Add photos or resume batch**, then open **Prepare cards** to select inventory,
 review asking prices and inspected conditions, and save eBay Buy It Now drafts
 together. Shipping is entered once per batch and remembered on this device.
 Draft edits and retry IDs survive navigation and reloads on the same device.
@@ -227,22 +227,21 @@ Collection analytics and advanced automation remain under the expandable
 **Collection insights and advanced tools** section. Price estimates are still
 unverified, and batch draft creation never publishes to a marketplace.
 
-- **Sell a batch** — One resumable photo-to-draft queue with existing-inventory selection, editable previews, saved selling presets and per-card results. Nothing is published by this screen. See [Batch Sell v1](docs/Batch-Sell-V1.md).
+- [Batch intake](docs/Batch-Intake.md) covers keepers, individual drafts, lots, quantities, shared batches and switching devices. Preparing drafts never publishes them.
 - **Scan** — 4-step workflow: photograph, AI identify, edit details, create listing
-- **Collection** — Search across card details, filter by binder and status, sort by value/date/name, and browse in list or photo-grid view
-- **Sales Flow** — Create listings, track auctions with countdown timers, log purchases
+- [Collection and pricing](docs/Collection.md) covers individual and bulk edits, paired photos, locations, variants, duplicate copies, checklist completion and sale evidence.
+- [Seller orders](docs/Seller-Orders.md) covers eBay account sync, unmatched orders, combined parcels, tracking, refunds, expenses and payouts.
 - **Batch** — Camera and drag-and-drop photo intake share the selling queue, preserving unresolved work and reviewed drafts
 - **Sets** — Completion tracking with progress bars per set
 - **Grading** — PSA/BGS/SGC/CGC submission tracker with status pipeline
 - **Watchlist** — Price target alerts with one-click refresh
 - **Trades** — Log trades, calculate net balance per partner
 - **Export** — CSV, eBay File Exchange bulk upload, printable insurance reports
-- **Backup** — JSON backup of collections, profile and card photos. Keep a separate database backup for marketplace and shipping history.
+- [Backup and recovery](docs/Backup-and-Recovery.md) covers manual and daily full snapshots, verification and recovery into a new directory. JSON remains available for portable collection data.
 
 Collection value covers cards still owned. Estimated gain/loss compares only owned
 cards with both a price estimate and a recorded cost; the overview shows how many
-cards are included. Unpriced cards stay at the end when sorting by value. Collection
-exports always include all cards, even when search or filters are active.
+cards are included. Unpriced cards stay at the end when sorting by value. General collection exports cover the full collection. The [eBay export](docs/eBay-Bulk-Upload-Guide.md) includes only eligible rows that you select and review.
 
 ### Canadian Focus
 
@@ -254,9 +253,7 @@ All prices in CAD. Canada Post shipping rates built in. eBay listing generator w
 
 ### Selling workflow safety
 
-Batch sessions now retain unfinished scans on the same device and save cards with
-stable retry IDs. Choose the inspected condition explicitly; AI prices remain
-unverified estimates. New listings are drafts until a marketplace confirms them.
+Batch sessions retain unfinished scans locally and can share them through the private server. Retry an interrupted save in the same queue to reuse its original IDs. Choose the inspected condition explicitly. AI prices remain unverified estimates. New listings are drafts until a marketplace confirms them.
 
 Preparing shipping can buy postage when a provider is connected. After a real
 label purchase (or using your own postage), use **Confirm dispatched** only after
